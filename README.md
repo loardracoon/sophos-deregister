@@ -254,3 +254,7 @@ python -m venv .venv && .venv/Scripts/pip install pytest boto3   # Windows; use 
 
 No third-party runtime dependencies: the package uses the standard library and the boto3 bundled with the Lambda
 runtime.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
