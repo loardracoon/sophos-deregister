@@ -97,6 +97,8 @@ Shared variables are in the [main README](../README.md#shared-settings); Terrafo
 
 ## Lab validation runbook
 
+[`lab/lab.ps1`](lab/README.md) automates these steps (PowerShell 7+); this runbook is the manual equivalent.
+
 1. Apply with `dry_run=true` and a test MIG (min 1, max 3) whose startup script installs the agent with
    `--group='GCP\MIG-lab'` and `--override-hostname=gce-<id>`. Check the server's group path in the log.
 2. Resize 1 → 3 → 1. Expected: two lines with `"action": "delete", "dry_run": true` and the right `endpoint_id`.

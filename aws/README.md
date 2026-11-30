@@ -120,6 +120,8 @@ Reconciliation derives the instance ID from the hostname, so it only runs with `
 
 ## Lab validation runbook
 
+[`lab/lab.ps1`](lab/README.md) automates these steps (PowerShell 7+); this runbook is the manual equivalent.
+
 1. Deploy with `DryRun=true` and a test ASG (min 1, max 3) whose user data installs the agent with
    `--group='AWS\ASG-lab'` and `--override-hostname=<instance-id>`. Check in Fusion that the server shows under
    `AWS > ASG-lab` and that the log's group path reads `AWS\ASG-lab`.

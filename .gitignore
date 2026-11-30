@@ -6,3 +6,7 @@ gcp/terraform/.build/
 gcp/terraform/.terraform/
 *.tfstate
 *.tfstate.*
+gcp/lab/.lab.tfvars.json
+aws/lab/.lab-lt.json
+aws/lab/.reconcile-out.json
+aws/.aws-sam/
