@@ -1,5 +1,9 @@
 # Manual lab test on AWS
 
+> [!WARNING]
+> For lab accounts and test tenants only. This script creates billable resources, installs the Sophos agent on test
+> VMs and, in its real-deletion step, deletes Sophos records. It is part of an unofficial example, not a Sophos tool.
+
 End-to-end check in a real account: Auto Scaling scale-in, manual termination and reconciliation reach the Lambda,
 which finds the right Sophos server and decides to delete it. Starts in dry run; an optional last run deletes for real.
 Takes about an hour and costs cents (free-tier eligible `t3.small` instances).

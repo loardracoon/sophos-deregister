@@ -2,6 +2,11 @@
 
 AWS Lambda, deployed with AWS SAM. See the [main README](../README.md) for the concept and the safety rules.
 
+> [!IMPORTANT]
+> Unofficial example, not a Sophos product and not supported by Sophos. Review and validate it in a lab before
+> production. See the [main README](../README.md) for the disclaimer, known issues, limitations and risks that apply to
+> both clouds.
+
 ## Triggers
 
 | Trigger | Covers |
@@ -145,6 +150,38 @@ or `cloud_id` (from `cloud.instanceId`), not with `tag` or `dynamodb`.
    0 deletions; the first region's servers are skipped with `no termination evidence`.
 9. Seed one duplicate and run reconciliation with orphans present. Expected: at most `MaxDeletesPerRun` deletions, the
    error alarm, and no retry.
+
+## Known issues and limitations
+
+- **One stack per region.** EventBridge delivers events only in its own region; reconciliation can inventory several
+  regions, but the event path cannot.
+- **`cloud_id` lists every server in the tenant on each event**, because the Sophos API has no documented filter on
+  `cloud.instanceId`. On large tenants, a burst of scale-ins can hit the Sophos rate limit. There is no per-invocation
+  cache yet.
+- **Transient errors on the event path are not retried** (`MaximumRetryAttempts: 0`). The event goes to the DLQ, the
+  alarm fires, and the next reconciliation deletes the record.
+- **The lifecycle hook is completed as soon as the evidence is read.** The function never holds an instance in
+  `Terminating:Wait`. That is by design: the Sophos record is cleaned up after the instance is gone, not before.
+- **Terminating an ASG instance directly through EC2** can trigger both the hook and the state-change event. The second
+  one finds nothing and logs `skip not found` (idempotent).
+- **The `tag` and `dynamodb` strategies expect the hostname to be written at launch** (an EC2 tag or a table item). This
+  repository does not do that for you. Reconciliation does not run with these strategies.
+- **The CloudTrail fallback** (for terminations EC2 no longer shows) is limited to 90 days and to `LookupEvents`' 2 calls
+  per second per region. It has unit tests but was not exercised in a lab. It also assumes ASG and manual terminations
+  appear as `TerminateInstances` and Spot interruptions as `BidEvictedEvent`.
+- **Reserved concurrency of 5** fails the deployment in accounts whose Lambda concurrency quota is 10.
+- **Deleting the stack** schedules the KMS key and the secret for deletion, with AWS's waiting windows.
+
+## Risks
+
+- **`autoscaling:CompleteLifecycleAction`** is granted only on ASGs tagged `sophos-deregister=true`. Anyone who can tag
+  an ASG can bring it into scope.
+- **The function role can read the Sophos credential.** Anyone who can change the Lambda code or its configuration
+  can use that credential.
+- **`DryRun=false` applies to every path at once:** lifecycle hook, state change and reconciliation.
+- **The `EC2 Instance State-change Notification` rule fires for every instance in the region**, not only ASG members.
+  Group prefixes and exact matching keep other servers safe, but every termination costs an invocation and Sophos API
+  calls.
 
 ## Tests
 

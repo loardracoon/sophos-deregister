@@ -1,5 +1,9 @@
 # Manual lab test on Google Cloud
 
+> [!WARNING]
+> For lab accounts and test tenants only. This script creates billable resources, installs the Sophos agent on test
+> VMs and, in its real-deletion step, deletes Sophos records. It is part of an unofficial example, not a Sophos tool.
+
 End-to-end check that VM deletions in a real project reach the function, and that the function finds the right Sophos
 server and decides to delete it (`dry_run=true`, so nothing is deleted in Fusion). Takes about an hour and costs cents.
 Requires PowerShell 7+, the gcloud CLI logged in, Terraform 1.5+, and a Sophos test tenant.

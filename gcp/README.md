@@ -3,6 +3,11 @@
 Cloud Functions gen2 (Python 3.12), deployed with Terraform. See the [main README](../README.md) for the concept and the
 safety rules.
 
+> [!IMPORTANT]
+> Unofficial example, not a Sophos product and not supported by Sophos. Review and validate it in a lab before
+> production. See the [main README](../README.md) for the disclaimer, known issues, limitations and risks that apply to
+> both clouds.
+
 ## Triggers
 
 | Trigger | Covers |
@@ -109,6 +114,33 @@ Shared variables are in the [main README](../README.md#shared-settings); Terrafo
 6. Set `dry_run=false` and resize down again. Expected: the server disappears from **Servers** in Fusion.
 7. Publish the reconcile message. Expected: 0 deletions in a clean state.
 8. Confirm events arrive with the function's internal ingress setting (step 2 already proves it).
+
+## Known issues and limitations
+
+- **Not deployed end to end yet.** Only unit tests and `terraform validate` have run. Treat the module as a starting
+  point and run the [lab](lab/README.md) first.
+- **Deploying needs more than Editor:** IAM bindings, a custom role, logging sinks and a log bucket. The lab script's
+  `check` step lists the missing permissions.
+- **Hostname strategy only.** Sophos documents `cloud.instanceId` for AWS and Azure, not Google Cloud. Duplicate records
+  with the same hostname therefore always abort, and Windows VMs (15-character NetBIOS names) are not covered by the
+  event path.
+- **Assumption to verify in the lab:** MIG scale-in, autohealing and manual deletes are logged as a completed
+  `compute.instances.delete`, with the `instance_id` label set.
+- **Unverified setting:** Eventarc delivers Pub/Sub events to a function with internal-only ingress.
+- **No DLQ copy.** With `RETRY_POLICY_DO_NOT_RETRY`, a failed event leaves only an error log (and the alert); the next
+  reconciliation picks it up.
+- **Spot VMs with the `STOP` action are ignored on purpose**, because they are stopped, not deleted. They keep their
+  record until they are deleted.
+- **Secret Manager uses Google-managed encryption.** The module does not set up a customer-managed key.
+- **Startup scripts run on every boot.** Guard the install if a VM keeps its disk across restarts.
+
+## Risks
+
+- **Every watched project gets a sink that captures all VM deletes in that project**, not only MIG members. Group
+  prefixes and exact matching keep other servers safe, but scope the prefixes per set of projects.
+- **The function's service account** can read VM and audit log data in every watched project, and can read the Sophos
+  credential. Anyone who can change the function can use that credential.
+- **`dry_run = "false"` applies to the event path and to reconciliation at once.**
 
 ## Tests
 
