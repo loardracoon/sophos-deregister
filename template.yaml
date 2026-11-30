@@ -1,0 +1,280 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Transform: AWS::Serverless-2016-10-31
+Description: >-
+  sophos-deregister - removes the Sophos Fusion server record of terminated EC2 instances
+  (ASG scale-in lifecycle hook, terminated state change, daily reconciliation).
+
+Parameters:
+  AllowedGroupPrefixes:
+    Type: String
+    Description: CSV of Sophos server group path prefixes the function may delete from (e.g. AWS\). Required.
+    AllowedPattern: ".+"
+  AutoScalingGroupNames:
+    Type: CommaDelimitedList
+    Description: ASGs whose terminate lifecycle events trigger the function. Tag each ASG with sophos-deregister=true.
+  DryRun:
+    Type: String
+    Default: "true"
+    AllowedValues: ["true", "false"]
+    Description: Log decisions without deleting. Set to false only after lab validation.
+  MatchStrategy:
+    Type: String
+    Default: hostname
+    AllowedValues: [hostname, tag, dynamodb]
+  HostnameTemplate:
+    Type: String
+    Default: "{instance_id}"
+  HostnameTagKey:
+    Type: String
+    Default: ""
+    Description: EC2 tag holding the registered hostname (MatchStrategy=tag).
+  SophosTenantId:
+    Type: String
+    Default: ""
+    Description: Required for partner/organization credentials.
+  SophosApiHost:
+    Type: String
+    Default: ""
+    Description: Tenant data region host override, e.g. https://api-us03.central.sophos.com
+  MaxDeletesPerRun:
+    Type: Number
+    Default: 25
+    MinValue: 0
+  ReconcileMinOfflineHours:
+    Type: Number
+    Default: 2
+    MinValue: 0
+  ReconcileRegions:
+    Type: String
+    Default: ""
+    Description: CSV of AWS regions to inventory during reconciliation (default - this stack's region).
+  LogLevel:
+    Type: String
+    Default: INFO
+    AllowedValues: [DEBUG, INFO, WARNING, ERROR]
+  AlarmEmail:
+    Type: String
+    Default: ""
+    Description: Optional e-mail subscribed to the alarm topic.
+
+Rules:
+  TagStrategyNeedsKey:
+    RuleCondition: !Equals [!Ref MatchStrategy, tag]
+    Assertions:
+      - Assert: !Not [!Equals [!Ref HostnameTagKey, ""]]
+        AssertDescription: HostnameTagKey is required when MatchStrategy=tag
+
+Conditions:
+  UseDynamoDb: !Equals [!Ref MatchStrategy, dynamodb]
+  HasAlarmEmail: !Not [!Equals [!Ref AlarmEmail, ""]]
+
+Resources:
+  Key:
+    Type: AWS::KMS::Key
+    Properties:
+      Description: sophos-deregister - secret, DLQ and alarm topic encryption
+      EnableKeyRotation: true
+      KeyPolicy:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: AccountAdmin
+            Effect: Allow
+            Principal: { AWS: !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:root" }
+            Action: kms:*
+            Resource: "*"
+          - Sid: CloudWatchAlarmsToEncryptedTopic
+            Effect: Allow
+            Principal: { Service: cloudwatch.amazonaws.com }
+            Action: [kms:Decrypt, kms:GenerateDataKey*]
+            Resource: "*"
+
+  SophosSecret:
+    Type: AWS::SecretsManager::Secret
+    Properties:
+      Description: Sophos Fusion API credential {"client_id","client_secret"}. Replace the placeholder with put-secret-value; rotate every 90 days.
+      KmsKeyId: !Ref Key
+      # Placeholder only: the real value is set outside CloudFormation, never through a parameter.
+      GenerateSecretString:
+        SecretStringTemplate: '{"client_id": "REPLACE_ME"}'
+        GenerateStringKey: client_secret
+        PasswordLength: 32
+
+  MappingTable:
+    Type: AWS::DynamoDB::Table
+    Condition: UseDynamoDb
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions: [{ AttributeName: instance_id, AttributeType: S }]
+      KeySchema: [{ AttributeName: instance_id, KeyType: HASH }]
+      PointInTimeRecoverySpecification: { PointInTimeRecoveryEnabled: true }
+      SSESpecification: { SSEEnabled: true }
+
+  DeadLetterQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      KmsMasterKeyId: !Ref Key
+      MessageRetentionPeriod: 1209600
+
+  AlarmTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      KmsMasterKeyId: !Ref Key
+
+  AlarmSubscription:
+    Type: AWS::SNS::Subscription
+    Condition: HasAlarmEmail
+    Properties:
+      TopicArn: !Ref AlarmTopic
+      Protocol: email
+      Endpoint: !Ref AlarmEmail
+
+  LogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /aws/lambda/${AWS::StackName}-sophos-deregister
+      RetentionInDays: 365
+
+  FunctionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: lambda.amazonaws.com }
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: sophos-deregister
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !Sub "${LogGroup.Arn}:*"
+              - Effect: Allow
+                Action: secretsmanager:GetSecretValue
+                Resource: !Ref SophosSecret
+              - Effect: Allow
+                Action: [kms:Decrypt, kms:GenerateDataKey]
+                Resource: !GetAtt Key.Arn
+              - Effect: Allow
+                Action: sqs:SendMessage
+                Resource: !GetAtt DeadLetterQueue.Arn
+              - Effect: Allow # these read actions do not support resource-level scoping
+                Action: [ec2:DescribeInstances, autoscaling:DescribeAutoScalingInstances, cloudtrail:LookupEvents]
+                Resource: "*"
+              - Effect: Allow
+                Action: autoscaling:CompleteLifecycleAction
+                Resource: "*"
+                Condition:
+                  StringEquals: { "aws:ResourceTag/sophos-deregister": "true" }
+              - !If
+                - UseDynamoDb
+                - Effect: Allow
+                  Action: dynamodb:GetItem
+                  Resource: !GetAtt MappingTable.Arn
+                - !Ref AWS::NoValue
+
+  DeregisterFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Description: Deletes the Sophos Fusion server of terminated EC2 instances
+      CodeUri: src/
+      Handler: sophos_deregister.handler.lambda_handler
+      Runtime: python3.12
+      Architectures: [arm64]
+      MemorySize: 256
+      Timeout: 300 # worst case: 3 attempts x 10 s timeout + backoff per Sophos call, and paginated reconcile
+      ReservedConcurrentExecutions: 5 # protects the Sophos API rate limit
+      EventInvokeConfig:
+        # No async retries: a retried reconcile would delete another MAX_DELETES_PER_RUN batch.
+        # Failed events go straight to the DLQ (alarmed); the next reconcile picks up what they missed.
+        MaximumRetryAttempts: 0
+      Role: !GetAtt FunctionRole.Arn
+      LoggingConfig:
+        LogGroup: !Ref LogGroup
+      DeadLetterQueue:
+        Type: SQS
+        TargetArn: !GetAtt DeadLetterQueue.Arn
+      Environment:
+        Variables:
+          SOPHOS_SECRET_ARN: !Ref SophosSecret
+          SOPHOS_TENANT_ID: !Ref SophosTenantId
+          SOPHOS_API_HOST: !Ref SophosApiHost
+          MATCH_STRATEGY: !Ref MatchStrategy
+          HOSTNAME_TEMPLATE: !Ref HostnameTemplate
+          HOSTNAME_TAG_KEY: !Ref HostnameTagKey
+          MAPPING_TABLE: !If [UseDynamoDb, !Ref MappingTable, ""]
+          ALLOWED_GROUP_PREFIXES: !Ref AllowedGroupPrefixes
+          DRY_RUN: !Ref DryRun
+          MAX_DELETES_PER_RUN: !Ref MaxDeletesPerRun
+          RECONCILE_MIN_OFFLINE_HOURS: !Ref ReconcileMinOfflineHours
+          RECONCILE_REGIONS: !Ref ReconcileRegions
+          LOG_LEVEL: !Ref LogLevel
+      Events:
+        TerminateLifecycle:
+          Type: EventBridgeRule
+          Properties:
+            Pattern:
+              source: [aws.autoscaling]
+              detail-type: [EC2 Instance-terminate Lifecycle Action]
+              detail:
+                AutoScalingGroupName: !Ref AutoScalingGroupNames
+        InstanceTerminated:
+          Type: EventBridgeRule
+          Properties:
+            Pattern:
+              source: [aws.ec2]
+              detail-type: [EC2 Instance State-change Notification]
+              detail:
+                state: [terminated]
+        DailyReconcile:
+          Type: ScheduleV2
+          Properties:
+            ScheduleExpression: cron(15 4 * * ? *)
+            # EventBridge Scheduler sends this Input verbatim; the handler keys reconcile mode on it.
+            Input: '{"detail-type": "Scheduled Event"}'
+
+  ErrorsAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: sophos-deregister failed or aborted (ambiguous match, group not allowed, inventory unknown, API error)
+      Namespace: AWS/Lambda
+      MetricName: Errors
+      Dimensions: [{ Name: FunctionName, Value: !Ref DeregisterFunction }]
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 0
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlarmTopic]
+
+  DeadLetterAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: sophos-deregister events landed in the DLQ after retries
+      Namespace: AWS/SQS
+      MetricName: ApproximateNumberOfMessagesVisible
+      Dimensions: [{ Name: QueueName, Value: !GetAtt DeadLetterQueue.QueueName }]
+      Statistic: Maximum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 0
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlarmTopic]
+
+Outputs:
+  FunctionName:
+    Value: !Ref DeregisterFunction
+  SecretArn:
+    Description: Put the Sophos API credential here (aws secretsmanager put-secret-value)
+    Value: !Ref SophosSecret
+  DeadLetterQueueUrl:
+    Value: !Ref DeadLetterQueue
+  AlarmTopicArn:
+    Value: !Ref AlarmTopic
+  MappingTableName:
+    Condition: UseDynamoDb
+    Value: !Ref MappingTable

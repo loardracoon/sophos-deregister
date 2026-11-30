@@ -1,0 +1,19 @@
+{
+  "version": "0",
+  "id": "468fc4b5-b9d3-6d1b-c1aa-3dd5b8b3d4c8",
+  "detail-type": "EC2 Instance-terminate Lifecycle Action",
+  "source": "aws.autoscaling",
+  "account": "123456789012",
+  "time": "2026-11-27T12:00:00Z",
+  "region": "us-east-1",
+  "resources": ["arn:aws:autoscaling:us-east-1:123456789012:autoScalingGroup:42fe1a1b-0000-0000-0000-000000000000:autoScalingGroupName/asg-web-prod"],
+  "detail": {
+    "Origin": "AutoScalingGroup",
+    "Destination": "EC2",
+    "LifecycleActionToken": "87654321-4321-4321-4321-210987654321",
+    "AutoScalingGroupName": "asg-web-prod",
+    "LifecycleHookName": "sophos-deregister",
+    "EC2InstanceId": "i-0abc1234def567890",
+    "LifecycleTransition": "autoscaling:EC2_INSTANCE_TERMINATING"
+  }
+}

@@ -1,0 +1,11 @@
+{
+  "version": "0",
+  "id": "7bf73129-1428-4cd3-a780-95db273d1602",
+  "detail-type": "EC2 Instance State-change Notification",
+  "source": "aws.ec2",
+  "account": "123456789012",
+  "time": "2026-11-27T12:00:00Z",
+  "region": "sa-east-1",
+  "resources": ["arn:aws:ec2:sa-east-1:123456789012:instance/i-0abc1234def567890"],
+  "detail": {"instance-id": "i-0abc1234def567890", "state": "terminated"}
+}
