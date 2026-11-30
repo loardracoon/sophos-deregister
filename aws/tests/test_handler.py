@@ -70,7 +70,7 @@ def test_dry_run_never_calls_delete(env, monkeypatch):
     assert sophos.deleted == []
     assert out == {"mode": "event", "results": [{
         "instance_id": IID, "source": "state_change", "action": "delete", "reason": "exact match",
-        "endpoint_id": "e1", "dry_run": True}]}
+        "endpoint_id": "e1", "duplicate_ids": [], "dry_run": True}]}
 
 
 def test_real_delete_when_dry_run_false(env, monkeypatch):
@@ -229,3 +229,25 @@ def test_reconcile_skipped_for_non_hostname_strategy(env, monkeypatch):
     sophos = use(monkeypatch, FakeSophos(orphans(2)))
     assert handler.lambda_handler(SCHEDULED, None) == {"mode": "reconcile", "results": []}
     assert sophos.deleted == []
+
+
+def same_instance(id_, iid=IID, seen=OLD):
+    return SophosEndpoint(id_, iid, r"AWS\ASG-web", seen, iid)
+
+
+def test_duplicates_of_same_instance_all_deleted(env, monkeypatch):
+    monkeypatch.setenv("DRY_RUN", "false")
+    sophos = use(monkeypatch, FakeSophos([same_instance("e1"), same_instance("e2")]))
+    (result,) = handler.lambda_handler(STATE_EVENT, None)["results"]
+    assert sophos.deleted == ["e1", "e2"]
+    assert result["endpoint_id"] == "e1" and result["duplicate_ids"] == ["e2"]
+    assert result["reason"] == "duplicate records of the same instance; deleted, deleted"
+
+
+def test_reconcile_counts_duplicates_toward_limit(env, monkeypatch):
+    monkeypatch.setenv("DRY_RUN", "false")
+    monkeypatch.setenv("MAX_DELETES_PER_RUN", "2")
+    a, b = "i-00000000000000000", "i-00000000000000001"
+    sophos = use(monkeypatch, FakeSophos([same_instance("a1", a), same_instance("a2", a), same_instance("b1", b)]))
+    handler.lambda_handler(SCHEDULED, None)
+    assert sophos.deleted == ["a1", "a2"]

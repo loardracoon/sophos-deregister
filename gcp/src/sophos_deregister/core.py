@@ -25,14 +25,14 @@ def act(req: TerminationRequest, expected: str | None, terminated: bool, cfg: Co
         decision = decide(req, candidates, expected or "", cfg, terminated)
     reason = decision.reason
     if decision.action == "delete" and not cfg.dry_run:
-        reason += "; " + sophos.delete(decision.endpoint_id)
-    return {"instance_id": req.instance_id, "source": req.source, "action": decision.action,
-            "reason": reason, "endpoint_id": decision.endpoint_id, "dry_run": cfg.dry_run}
+        reason += "; " + ", ".join(sophos.delete(e) for e in (decision.endpoint_id, *decision.duplicate_ids))
+    return {"instance_id": req.instance_id, "source": req.source, "action": decision.action, "reason": reason,
+            "endpoint_id": decision.endpoint_id, "duplicate_ids": list(decision.duplicate_ids), "dry_run": cfg.dry_run}
 
 
 def error_result(instance_id: str | None, source: str, e: Exception, cfg: Config, endpoint_id: str | None = None) -> dict:
     return {"instance_id": instance_id, "source": source, "action": "error",
-            "reason": f"{type(e).__name__}: {e}", "endpoint_id": endpoint_id, "dry_run": cfg.dry_run}
+            "reason": f"{type(e).__name__}: {e}", "endpoint_id": endpoint_id, "duplicate_ids": [], "dry_run": cfg.dry_run}
 
 
 def audit(result: dict) -> dict:
@@ -51,7 +51,7 @@ def reconcile(cfg: Config, sophos, inventory: Callable[[], set[str] | None], evi
     live = inventory()
     if live is None:
         return [audit({"instance_id": None, "source": "reconcile", "action": "abort",
-                       "reason": "inventory unknown", "endpoint_id": None, "dry_run": cfg.dry_run})]
+                       "reason": "inventory unknown", "endpoint_id": None, "duplicate_ids": [], "dry_run": cfg.dry_run})]
 
     cutoff = datetime.now(timezone.utc) - timedelta(hours=cfg.reconcile_min_offline_hours)
     results, seen, deletes = [], set(), 0
@@ -73,7 +73,8 @@ def reconcile(cfg: Config, sophos, inventory: Callable[[], set[str] | None], evi
         except Exception as e:
             log.exception("reconcile failed for %s", iid)
             result = error_result(iid, "reconcile", e, cfg, s.id)
-        deletes += result["action"] == "delete"
+        if result["action"] == "delete":
+            deletes += 1 + len(result["duplicate_ids"])
         results.append(audit(result))
     return results
 

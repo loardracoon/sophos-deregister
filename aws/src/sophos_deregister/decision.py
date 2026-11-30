@@ -17,6 +17,7 @@ class Decision:
     action: Literal["delete", "skip", "abort"]
     reason: str
     endpoint_id: str | None
+    duplicate_ids: tuple[str, ...] = ()  # further stale records of the same instance, deleted with endpoint_id
 
 
 def expected_hostname(req: TerminationRequest, cfg: Config, tag_value: str | None) -> str | None:
@@ -43,11 +44,15 @@ def decide(req: TerminationRequest, candidates: list[SophosEndpoint], expected: 
                and (c.cloud_instance_id is None or c.cloud_instance_id.casefold() == iid)]
     if not matches:
         return Decision("skip", "not found", None)
-    if len(matches) > 1:
-        # Duplicate registration (clone, reinstall): never guess which one to delete.
+    if len(matches) > 1 and not all(c.cloud_instance_id for c in matches):
+        # Duplicate registration (clone, reinstall) and nothing proves whose each record is: never guess.
         return Decision("abort", "ambiguous match", None)
-    (match,) = matches
+    # Several records left all report the terminated instance itself (reinstall): every one of them is stale.
     prefixes = tuple(p.casefold() for p in cfg.allowed_group_prefixes)
-    if not (match.group_name and match.group_name.casefold().startswith(prefixes)):
-        return Decision("abort", "group not allowed", match.id)
-    return Decision("delete", "exact match", match.id)
+    for match in matches:
+        if not (match.group_name and match.group_name.casefold().startswith(prefixes)):
+            return Decision("abort", "group not allowed", match.id)
+    first, *rest = matches
+    if rest:
+        return Decision("delete", "duplicate records of the same instance", first.id, tuple(m.id for m in rest))
+    return Decision("delete", "exact match", first.id)

@@ -106,9 +106,22 @@ def test_cloud_instance_id_must_equal_request_instance():
     assert d == Decision("delete", "exact match", "old")
 
 
-def test_two_records_of_same_instance_abort():
-    d = decide(REQ, [cloud_server("a", "i-0abc"), cloud_server("b", "i-0abc")], "i-0abc", cfg(), terminated=True)
-    assert d.action == "abort" and d.reason == "ambiguous match"
+def test_duplicates_of_the_terminated_instance_are_all_deleted():
+    # Reinstall on the same instance: every record reports the terminated instance id, so all of them are stale.
+    d = decide(REQ, [cloud_server("a", "i-0abc"), cloud_server("b", "I-0ABC")], "i-0abc", cfg(), terminated=True)
+    assert d == Decision("delete", "duplicate records of the same instance", "a", ("b",))
+
+
+def test_duplicate_without_cloud_instance_id_aborts():
+    # Nothing proves whose the record without cloud.instanceId is (e.g. a clone of an image with the agent baked in).
+    d = decide(REQ, [cloud_server("a", "i-0abc"), server("b")], "i-0abc", cfg(), terminated=True)
+    assert d == Decision("abort", "ambiguous match", None)
+
+
+def test_duplicate_outside_allowed_group_aborts():
+    other = SophosEndpoint("b", "i-0abc", "Servers", SEEN, "i-0abc")
+    d = decide(REQ, [cloud_server("a", "i-0abc"), other], "i-0abc", cfg(), terminated=True)
+    assert d == Decision("abort", "group not allowed", "b")
 
 
 def test_pattern_rejects_non_ec2_ids():

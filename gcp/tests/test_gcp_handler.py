@@ -59,7 +59,8 @@ def test_event_dry_run(env, monkeypatch):
     out = gcp_handler.gcp_entry(SimpleNamespace(data=pubsub(audit_entry())))
     assert sophos.found == [HOST] and sophos.deleted == []
     assert out == {"mode": "event", "results": [{"instance_id": IID, "source": "state_change", "action": "delete",
-                                                 "reason": "exact match", "endpoint_id": "e1", "dry_run": True}]}
+                                                 "reason": "exact match", "endpoint_id": "e1", "duplicate_ids": [],
+                                                 "dry_run": True}]}
 
 
 def test_event_real_delete(env, monkeypatch):

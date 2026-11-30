@@ -19,7 +19,8 @@ The lifecycle hook is completed with `CONTINUE` as soon as the evidence is read,
 the configuration is invalid. Async retries are disabled (`MaximumRetryAttempts: 0`); failed events go to the DLQ.
 
 A record whose agent reports a different EC2 instance (`cloud.instanceId`) is never matched. This protects a live
-replacement that reuses a static hostname.
+replacement that reuses a static hostname, and clones of an image with the agent baked in. When several records are
+left and all of them report the terminated instance (the agent was reinstalled on it), all are deleted together.
 
 ## What the template creates
 
@@ -128,8 +129,9 @@ Reconciliation derives the instance ID from the hostname, so it only runs with `
 2. Scale 1 → 3 → 1. Expected: two log lines with `"action": "delete", "dry_run": true` and the right `endpoint_id`;
    scale-in finishes in under 2 minutes.
 3. Terminate one instance by hand. Expected: a line with `"source": "state_change"`.
-4. Register a duplicate (reinstall with the same `--override-hostname`). Expected: `abort` `ambiguous match` and the
-   error alarm.
+4. Register a duplicate (reinstall the agent on the same instance with the same `--override-hostname`), then terminate
+   it. Expected: one `delete` line, `duplicate records of the same instance`, with the second record in
+   `duplicate_ids`. If a record lacks `cloud.instanceId`: `abort` `ambiguous match` and the error alarm.
 5. Set `DryRun=false` and scale in again. Expected: the server disappears from **Servers** in Fusion and shows in
    *Restore deleted devices*.
 6. Invoke reconciliation by hand. Expected: 0 deletions in a clean state.

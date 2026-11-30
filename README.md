@@ -53,7 +53,7 @@ never happen is deleting the record of a VM that is still alive.
    path missed.
 
 Every decision is logged as one JSON line, for audit:
-`{"instance_id", "source", "action", "reason", "endpoint_id", "dry_run"}`. `action` is `delete`, `skip`, `abort` or
+`{"instance_id", "source", "action", "reason", "endpoint_id", "duplicate_ids", "dry_run"}`. `action` is `delete`, `skip`, `abort` or
 `error`. Aborts and errors fail the invocation and raise an alert.
 
 ## Safety rules
@@ -64,8 +64,10 @@ A server is deleted only when **all** of these hold. Otherwise the function logs
    "not found" during reconciliation, because the VM may live in another region, account or project.
 2. **Exact hostname match**, case-insensitive. The Sophos `hostnameContains` filter is a substring search, so
    `i-0abc` never matches `i-0abcd`.
-3. **Exactly one match.** Two servers with the same hostname (clone, reinstall) → `abort "ambiguous match"` + alert.
-   The function never guesses which one to delete.
+3. **No guessing between duplicates.** Several servers with the same hostname are deleted together only when the
+   agent of **every** one reports the terminated instance itself (`cloud.instanceId`): that is a reinstall on the same
+   VM, so all of them are stale (`duplicate_ids` in the audit line). Otherwise (a clone of an image with the agent baked
+   in, a reused static name, or a record without `cloud.instanceId`) → `abort "ambiguous match"` + alert.
 4. **Allowed group.** The server's group path (e.g. `AWS\ASG-web-prod`) must start with one of
    `ALLOWED_GROUP_PREFIXES`. Servers outside your autoscaling groups are never touched.
 5. **Dry run by default.** Real deletions need `DRY_RUN=false`, set explicitly after a lab run.
