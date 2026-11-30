@@ -1,4 +1,4 @@
-"""Cloud-neutral orchestration shared by the AWS and GCP entry points (no cloud SDK imports)."""
+"""Cloud-neutral orchestration: act on a decision, audit line, reconciliation loop (no cloud SDK imports)."""
 from __future__ import annotations
 
 import json

@@ -111,24 +111,5 @@ def test_two_records_of_same_instance_abort():
     assert d.action == "abort" and d.reason == "ambiguous match"
 
 
-def gcp_cfg(template="gce-{instance_id}"):
-    return load_config({"CLOUD_PROVIDER": "gcp", "SOPHOS_SECRET": "projects/p/secrets/s/versions/latest",
-                        "ALLOWED_GROUP_PREFIXES": "GCP", "HOSTNAME_TEMPLATE": template})
-
-
-@pytest.mark.parametrize(
-    "hostname,expected",
-    [
-        ("gce-1234567890123456789", "1234567890123456789"),
-        ("GCE-42", "42"),
-        ("gce-i-0abc1234def567890", None),
-        ("gce-web-01", None),
-        ("gce-123456789012345678901", None),
-    ],
-)
-def test_gcp_instance_id_from_hostname(hostname, expected):
-    assert instance_id_from_hostname(hostname, gcp_cfg()) == expected
-
-
-def test_aws_pattern_rejects_gcp_ids():
+def test_pattern_rejects_non_ec2_ids():
     assert instance_id_from_hostname("1234567890123456789", cfg()) is None

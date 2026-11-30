@@ -1,0 +1,146 @@
+# sophos-deregister for AWS
+
+AWS Lambda, deployed with AWS SAM. See the [main README](../README.md) for the concept and the safety rules.
+
+## Triggers
+
+| Trigger | Covers |
+|---|---|
+| ASG lifecycle hook `autoscaling:EC2_INSTANCE_TERMINATING` (via EventBridge) | ASG scale-in, instance refresh, health replacement |
+| `EC2 Instance State-change Notification` with `state=terminated` | Manual termination, Spot interruption, instances outside an ASG |
+| Daily schedule (EventBridge Scheduler, 04:15 UTC) | Reconciliation: anything the event path missed |
+
+**Termination evidence on AWS.** Lifecycle path: the ASG reports the instance as `Terminating*`. State-change path:
+EC2 reports `shutting-down`/`terminated`, or the instance no longer exists in that region. Reconciliation: EC2 reports
+`shutting-down`/`terminated`, or CloudTrail holds a `TerminateInstances`/`BidEvictedEvent` record for the instance
+(90-day history).
+
+The lifecycle hook is completed with `CONTINUE` as soon as the evidence is read, before any Sophos call, and also when
+the configuration is invalid. Async retries are disabled (`MaximumRetryAttempts: 0`); failed events go to the DLQ.
+
+A record whose agent reports a different EC2 instance (`cloud.instanceId`) is never matched. This protects a live
+replacement that reuses a static hostname.
+
+## What the template creates
+
+| Resource | Purpose |
+|---|---|
+| Lambda `python3.12`, arm64, 256 MB, 300 s, reserved concurrency 5 | The function (concurrency protects the Sophos rate limit) |
+| EventBridge rules + Scheduler schedule | The three triggers |
+| Secrets Manager secret (placeholder value) | Sophos API credential |
+| KMS CMK | Encrypts the secret, the DLQ and the alarm topic |
+| SQS DLQ | Failed events |
+| CloudWatch alarms → SNS topic | `Errors > 0` and DLQ messages visible |
+| Log group, 365 days | Audit trail |
+| IAM role | Least privilege: `ec2:DescribeInstances`, `autoscaling:DescribeAutoScalingInstances`, `cloudtrail:LookupEvents`, `autoscaling:CompleteLifecycleAction` only on ASGs tagged `sophos-deregister=true`, the secret and the key |
+| DynamoDB table (only with `MatchStrategy=dynamodb`) | Instance → hostname mapping |
+
+## Agent install (user data)
+
+```bash
+#!/bin/bash
+set -euo pipefail
+# Installer URL kept in SSM Parameter Store (SecureString): it contains the tenant token
+URL=$(aws ssm get-parameter --name /sophos/linux-installer-url --with-decryption \
+      --query Parameter.Value --output text)
+TOKEN=$(curl -sX PUT http://169.254.169.254/latest/api/token -H 'X-aws-ec2-metadata-token-ttl-seconds: 300')
+IID=$(curl -s -H "X-aws-ec2-metadata-token: $TOKEN" http://169.254.169.254/latest/meta-data/instance-id)
+cd /tmp && curl -sSLo SophosSetup.sh "$URL" && chmod +x SophosSetup.sh
+./SophosSetup.sh --group='AWS\ASG-web-prod' --products=antivirus,xdr \
+                 --override-hostname="$IID"
+```
+
+**Windows:** the NetBIOS name is limited to 15 characters, so an instance ID (19 characters) cannot be the hostname.
+Use `MatchStrategy=tag` (an EC2 tag holding the registered hostname) or `MatchStrategy=dynamodb` (a table item
+`{"instance_id": S, "hostname": S}` written at launch) instead.
+
+## Deploy
+
+```bash
+cd aws
+sam build
+sam deploy --guided          # keep DryRun=true for the first deployment
+```
+
+Then:
+
+```bash
+# 1. Store the Sophos credential (never pass it as a stack parameter)
+aws secretsmanager put-secret-value --secret-id <SecretArn output> \
+  --secret-string '{"client_id":"...","client_secret":"..."}'
+
+# 2. Tag every ASG the function may complete hooks for
+aws autoscaling create-or-update-tags --tags \
+  ResourceId=<asg>,ResourceType=auto-scaling-group,Key=sophos-deregister,Value=true,PropagateAtLaunch=false
+
+# 3. Add the terminate lifecycle hook (CONTINUE default: a failed Lambda never blocks the ASG)
+aws autoscaling put-lifecycle-hook --auto-scaling-group-name <asg> \
+  --lifecycle-hook-name sophos-deregister \
+  --lifecycle-transition autoscaling:EC2_INSTANCE_TERMINATING \
+  --heartbeat-timeout 120 --default-result CONTINUE
+```
+
+**One stack per region.** EventBridge only delivers events from its own region. Reconciliation can inventory several
+regions (`ReconcileRegions`), but the event path needs a stack in each region with ASGs. Reconciliation deletes only
+with positive evidence from the regions it inventories, so instances in other regions or accounts are skipped. Still,
+give each region or account its own group prefix (`AWS\us-east-1\...`, `AWS\<account>\...`) and scope
+`AllowedGroupPrefixes` to it. Terminations older than CloudTrail's 90-day history are left to the native
+inactive-device rule.
+
+The function runs outside a VPC. If policy requires a VPC, use private subnets with a NAT gateway and allow the Sophos
+FQDNs on the egress proxy.
+
+## Configuration
+
+Shared variables are in the [main README](../README.md#shared-settings). AWS-specific:
+
+| Stack parameter | Environment variable | Default | Purpose |
+|---|---|---|---|
+| (created by the stack) | `SOPHOS_SECRET_ARN` | — | Secret with `{"client_id": ..., "client_secret": ...}` |
+| `MatchStrategy` | `MATCH_STRATEGY` | `hostname` | `hostname` \| `tag` \| `dynamodb` |
+| `HostnameTagKey` | `HOSTNAME_TAG_KEY` | — | EC2 tag with the registered hostname (`tag` strategy) |
+| (created when `dynamodb`) | `MAPPING_TABLE` | — | Item `{"instance_id": S, "hostname": S}` |
+| `ReconcileRegions` | `RECONCILE_REGIONS` | stack region | CSV of regions to inventory |
+| `AutoScalingGroupNames` | — | — | ASGs whose lifecycle events reach the function |
+| `AlarmEmail` | — | — | Optional subscriber for the alarm topic |
+
+Stack parameters `AllowedGroupPrefixes`, `DryRun`, `HostnameTemplate`, `MaxDeletesPerRun`,
+`ReconcileMinOfflineHours`, `SophosTenantId`, `SophosApiHost` and `LogLevel` set the shared variables.
+Reconciliation derives the instance ID from the hostname, so it only runs with `MatchStrategy=hostname`.
+
+## Operations
+
+- **Alarms** (SNS topic): Lambda `Errors > 0` (abort or failure) and DLQ messages visible. For an `ambiguous match`,
+  look at the duplicated servers in Fusion and delete the stale one by hand.
+- **Undo:** restore a deleted server within 30 days from the Fusion report
+  *Restore deleted devices and recover Tamper Protection passwords*.
+- **Manual reconciliation:**
+  `aws lambda invoke --function-name <fn> --cli-binary-format raw-in-base64-out --payload '{"detail-type":"Scheduled Event"}' out.json`
+- Accounts with a Lambda concurrency quota of 10 cannot reserve 5; lower `ReservedConcurrentExecutions` or raise the quota.
+
+## Lab validation runbook
+
+1. Deploy with `DryRun=true` and a test ASG (min 1, max 3) whose user data installs the agent with
+   `--group='AWS\ASG-lab'` and `--override-hostname=<instance-id>`. Check in Fusion that the server shows under
+   `AWS > ASG-lab` and that the log's group path reads `AWS\ASG-lab`.
+2. Scale 1 → 3 → 1. Expected: two log lines with `"action": "delete", "dry_run": true` and the right `endpoint_id`;
+   scale-in finishes in under 2 minutes.
+3. Terminate one instance by hand. Expected: a line with `"source": "state_change"`.
+4. Register a duplicate (reinstall with the same `--override-hostname`). Expected: `abort` `ambiguous match` and the
+   error alarm.
+5. Set `DryRun=false` and scale in again. Expected: the server disappears from **Servers** in Fusion and shows in
+   *Restore deleted devices*.
+6. Invoke reconciliation by hand. Expected: 0 deletions in a clean state.
+7. Check one server with `GET /endpoint/v1/endpoints?view=full&hostnameContains=<instance-id>`. Expected:
+   `cloud.provider` is `aws` and `cloud.instanceId` equals the instance ID.
+8. Deploy a second stack in another region with the same `AllowedGroupPrefixes` and run its reconciliation. Expected:
+   0 deletions; the first region's servers are skipped with `no termination evidence`.
+9. Seed one duplicate and run reconciliation with orphans present. Expected: at most `MaxDeletesPerRun` deletions, the
+   error alarm, and no retry.
+
+## Tests
+
+```bash
+cd aws
+python -m pytest -q        # needs pytest and boto3
+```

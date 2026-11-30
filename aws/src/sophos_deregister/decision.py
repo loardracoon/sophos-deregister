@@ -9,8 +9,7 @@ from .config import Config
 from .events import TerminationRequest
 from .sophos import SophosEndpoint
 
-# EC2 instance id; GCE numeric instance id (unique and never reused, unlike MIG instance names).
-INSTANCE_ID_PATTERNS = {"aws": "(i-[0-9a-f]{8,17})", "gcp": "([0-9]{1,20})"}
+INSTANCE_ID_PATTERN = "(i-[0-9a-f]{8,17})"  # EC2 instance id
 
 
 @dataclass(frozen=True)
@@ -29,7 +28,7 @@ def expected_hostname(req: TerminationRequest, cfg: Config, tag_value: str | Non
 
 def instance_id_from_hostname(hostname: str, cfg: Config) -> str | None:
     """Inverse of HOSTNAME_TEMPLATE, used by reconciliation (hostname strategy only)."""
-    pattern = re.escape(cfg.hostname_template).replace(re.escape("{instance_id}"), INSTANCE_ID_PATTERNS[cfg.cloud_provider])
+    pattern = re.escape(cfg.hostname_template).replace(re.escape("{instance_id}"), INSTANCE_ID_PATTERN)
     m = re.fullmatch(pattern, hostname, re.IGNORECASE)
     return m.group(1).lower() if m else None
 

@@ -115,7 +115,7 @@ resource "google_cloud_scheduler_job" "reconcile" {
 
 data "archive_file" "source" {
   type        = "zip"
-  source_dir  = "${path.module}/../../src"
+  source_dir  = "${path.module}/../src"
   output_path = "${path.module}/.build/source.zip"
 }
 

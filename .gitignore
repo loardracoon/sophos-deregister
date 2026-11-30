@@ -2,7 +2,7 @@
 __pycache__/
 .pytest_cache/
 .aws-sam/
-deploy/gcp/.build/
-deploy/gcp/.terraform/
+gcp/terraform/.build/
+gcp/terraform/.terraform/
 *.tfstate
 *.tfstate.*

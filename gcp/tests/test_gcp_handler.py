@@ -8,7 +8,7 @@ from sophos_deregister.config import load_config
 from sophos_deregister.gcp import GcpClient
 
 from test_gcp import IID, audit_entry, pubsub
-from test_handler import OLD, FakeSophos, server
+from fakes import FakeSophos, server
 
 SCHEDULED = pubsub({"detail-type": "Scheduled Event"})
 HOST = f"gce-{IID}"
