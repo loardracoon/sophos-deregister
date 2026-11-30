@@ -1,3 +1,5 @@
+from datetime import datetime, timedelta, timezone
+
 import boto3
 import pytest
 from botocore.stub import ANY, Stubber
@@ -202,7 +204,7 @@ def test_live_instances_without_regions_is_unknown():
     assert aws.live_instance_ids((), FakeSession()) is None
 
 
-RECONCILE = TerminationRequest(IID, "us-east-1", "reconcile")
+T1 = datetime(2026, 11, 30, 15, 31, 1, tzinfo=timezone.utc)
 
 
 @pytest.fixture
@@ -214,32 +216,52 @@ def trail():
     s.assert_no_pending_responses()
 
 
-def trail_events(*names):
-    return {"Events": [{"EventId": str(i), "EventName": n} for i, n in enumerate(names)]}
+def trail_events(*events):
+    return {"Events": [{"EventId": str(i), "EventName": n, "EventTime": t} for i, (n, t) in enumerate(events)]}
 
 
 TRAIL_QUERY = {"LookupAttributes": [{"AttributeKey": "ResourceName", "AttributeValue": IID}]}
 
 
-def test_reconcile_not_found_needs_cloudtrail_termination(ec2, asg, trail):
-    # NotFound alone could mean "another region/account": only a recorded termination proves it.
+def test_termination_time_from_state_transition_reason(ec2, trail):
+    resp = instances("terminated")
+    resp["Reservations"][0]["Instances"][0]["StateTransitionReason"] = "User initiated (2026-11-30 15:31:01 GMT)"
+    ec2.stub.add_response("describe_instances", resp, {"InstanceIds": [IID]})
+    assert aws.termination_time(IID, ec2, trail) == T1
+
+
+def test_termination_time_unknown_reason_counts_from_now(ec2, trail):
+    ec2.stub.add_response("describe_instances", instances("shutting-down"), {"InstanceIds": [IID]})
+    assert abs((datetime.now(timezone.utc) - aws.termination_time(IID, ec2, trail)).total_seconds()) < 60
+
+
+@pytest.mark.parametrize("state", ["running", "stopped", "pending"])
+def test_live_instance_has_no_termination_time(ec2, trail, state):
+    ec2.stub.add_response("describe_instances", instances(state), {"InstanceIds": [IID]})
+    assert aws.termination_time(IID, ec2, trail) is None
+
+
+def test_not_found_uses_cloudtrail_event_time(ec2, trail):
+    # NotFound alone could mean "another region or account": only a recorded termination proves it, and dates it.
     ec2.stub.add_client_error("describe_instances", "InvalidInstanceID.NotFound")
-    trail.stub.add_response("lookup_events", trail_events("CreateTags", "TerminateInstances"), TRAIL_QUERY)
-    assert aws.is_terminated(RECONCILE, ec2, asg, trail) is True
+    events = trail_events(("CreateTags", T1 - timedelta(hours=1)), ("TerminateInstances", T1))
+    trail.stub.add_response("lookup_events", events, TRAIL_QUERY)
+    assert aws.termination_time(IID, ec2, trail) == T1
 
 
-def test_reconcile_not_found_without_cloudtrail_event_is_not_terminated(ec2, asg, trail):
+def test_not_found_without_cloudtrail_termination_is_none(ec2, trail):
     ec2.stub.add_client_error("describe_instances", "InvalidInstanceID.NotFound")
-    trail.stub.add_response("lookup_events", trail_events("RunInstances"), TRAIL_QUERY)
-    assert aws.is_terminated(RECONCILE, ec2, asg, trail) is False
+    trail.stub.add_response("lookup_events", trail_events(("RunInstances", T1)), TRAIL_QUERY)
+    assert aws.termination_time(IID, ec2, trail) is None
 
 
-def test_reconcile_cloudtrail_error_is_not_terminated(ec2, asg, trail):
+def test_cloudtrail_error_is_none(ec2, trail):
     ec2.stub.add_client_error("describe_instances", "InvalidInstanceID.NotFound")
     trail.stub.add_client_error("lookup_events", "AccessDeniedException")
-    assert aws.is_terminated(RECONCILE, ec2, asg, trail) is False
+    assert aws.termination_time(IID, ec2, trail) is None
 
 
-def test_reconcile_terminated_state_needs_no_cloudtrail(ec2, asg, trail):
-    ec2.stub.add_response("describe_instances", instances("terminated"), {"InstanceIds": [IID]})
-    assert aws.is_terminated(RECONCILE, ec2, asg, trail) is True
+@pytest.mark.parametrize("code", ["UnauthorizedOperation", "RequestLimitExceeded"])
+def test_other_ec2_errors_have_no_termination_time(ec2, trail, code):
+    ec2.stub.add_client_error("describe_instances", code)
+    assert aws.termination_time(IID, ec2, trail) is None

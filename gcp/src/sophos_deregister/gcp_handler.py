@@ -51,7 +51,7 @@ def gcp_entry(cloud_event) -> dict:
         return core.finish("reconcile", core.reconcile(
             cfg, sophos,
             lambda: client.live_instance_ids(projects),
-            lambda iid: client.deleted_in_audit_log(iid, projects)))
+            lambda iid: client.deletion_time(iid, projects)))
 
     results = []
     for d in parsed:

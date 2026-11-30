@@ -1,4 +1,5 @@
 import base64
+from datetime import datetime, timezone
 import json
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
@@ -175,20 +176,21 @@ def test_live_instances_without_projects_is_unknown():
     assert GcpClient(FakeHttp({})).live_instance_ids(()) is None
 
 
-def test_audit_log_evidence_found():
+def test_deletion_time_from_audit_log():
     http = FakeHttp({("POST", "/v2/entries:list"): [(200, {"entries": [audit_entry()]})]})
-    assert GcpClient(http).deleted_in_audit_log(IID, ("proj-a", "proj-b")) is True
+    assert GcpClient(http).deletion_time(IID, ("proj-a", "proj-b")) == datetime(2026, 11, 30, 12, 0, tzinfo=timezone.utc)
     body = json.loads(http.api()[0].data)
     assert body["resourceNames"] == ["projects/proj-a", "projects/proj-b"]
     assert f'resource.labels.instance_id="{IID}"' in body["filter"]
     assert "compute.instances.delete" in body["filter"] and "operation.last=true" in body["filter"]
+    assert body["orderBy"] == "timestamp desc"
 
 
 @pytest.mark.parametrize("response", [(200, {}), (200, {"entries": []}), (403, {}), (0, {})])
-def test_audit_log_no_evidence(response):
+def test_no_deletion_time(response):
     http = FakeHttp({("POST", "/v2/entries:list"): [response]})
-    assert GcpClient(http).deleted_in_audit_log(IID, ("proj-a",)) is False
+    assert GcpClient(http).deletion_time(IID, ("proj-a",)) is None
 
 
-def test_audit_log_rejects_non_numeric_id():
-    assert GcpClient(FakeHttp({})).deleted_in_audit_log('1" OR "1', ("proj-a",)) is False
+def test_deletion_time_rejects_non_numeric_id():
+    assert GcpClient(FakeHttp({})).deletion_time('1" OR "1', ("proj-a",)) is None

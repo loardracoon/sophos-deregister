@@ -224,3 +224,13 @@ def test_list_uses_largest_page_size_the_api_allows():
     first, second = (parse_qs(urlparse(c.full_url).query) for c in http.api_calls())
     assert "pageSize" not in first
     assert second["pageSize"] == ["500"] and second["pageFromKey"] == ["k2"]
+
+
+def test_find_by_cloud_instance_lists_all_servers():
+    http = FakeHttp({("GET", "/endpoint/v1/endpoints"): [(200, {"items": [
+        {**ep("e1", "APP-A101"), "cloud": {"provider": "aws", "instanceId": "i-0abc"}},
+        {**ep("e2", "APP-A101"), "cloud": {"provider": "aws", "instanceId": "i-0fff"}},
+        ep("e3", "APP-A102")]})]})
+    assert [e.id for e in client(http).find_by_cloud_instance("I-0ABC")] == ["e1"]
+    q = parse_qs(urlparse(http.api_calls()[0].full_url).query)
+    assert q["type"] == ["server"] and q["view"] == ["full"] and "hostnameContains" not in q

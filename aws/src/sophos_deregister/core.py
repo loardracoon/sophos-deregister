@@ -17,11 +17,16 @@ class DeregisterError(RuntimeError):
     """Raised after all work is done so the platform reports an error (DLQ/alert)."""
 
 
-def act(req: TerminationRequest, expected: str | None, terminated: bool, cfg: Config, sophos) -> dict:
-    if terminated and expected is None:
+def act(req: TerminationRequest, expected: str | None, terminated: bool, cfg: Config, sophos,
+        candidates: list | None = None) -> dict:
+    by_cloud_id = cfg.match_strategy == "cloud_id"
+    if terminated and expected is None and not by_cloud_id:
         decision = Decision("skip", "no hostname mapping", None)
     else:
-        candidates = sophos.find_servers(expected) if terminated else []
+        if not terminated:
+            candidates = []
+        elif candidates is None:
+            candidates = sophos.find_by_cloud_instance(req.instance_id) if by_cloud_id else sophos.find_servers(expected)
         decision = decide(req, candidates, expected or "", cfg, terminated)
     reason = decision.reason
     if decision.action == "delete" and not cfg.dry_run:
@@ -41,13 +46,20 @@ def audit(result: dict) -> dict:
     return result
 
 
-def reconcile(cfg: Config, sophos, inventory: Callable[[], set[str] | None], evidence: Callable[[str], bool]) -> list[dict]:
-    """Delete servers of instances missing from `inventory` that `evidence` proves terminated."""
-    if cfg.match_strategy != "hostname":
-        # shortcut: instance ids can only be derived from hostnames; tag/dynamodb rely on the native inactive-device rule.
-        log.warning("reconcile skipped: only supported with MATCH_STRATEGY=hostname")
+def reconcile(cfg: Config, sophos, inventory: Callable[[], set[str] | None],
+              termination_time: Callable[[str], datetime | None]) -> list[dict]:
+    """Delete servers of instances missing from `inventory` whose termination is recorded and old enough."""
+    by_cloud_id = cfg.match_strategy == "cloud_id"
+    if cfg.match_strategy not in ("hostname", "cloud_id"):
+        # shortcut: tag/dynamodb give no instance id from a Sophos record; they rely on the native inactive-device rule.
+        log.warning("reconcile skipped: only supported with MATCH_STRATEGY=hostname or cloud_id")
         return []
-    servers = sophos.list_servers(cfg.allowed_group_prefixes)
+    everything = sophos.list_all_servers() if by_cloud_id else None
+    if by_cloud_id:
+        prefixes = tuple(p.casefold() for p in cfg.allowed_group_prefixes)
+        servers = [e for e in everything if e.group_name and e.group_name.casefold().startswith(prefixes)]
+    else:
+        servers = sophos.list_servers(cfg.allowed_group_prefixes)
     live = inventory()
     if live is None:
         return [audit({"instance_id": None, "source": "reconcile", "action": "abort",
@@ -56,20 +68,25 @@ def reconcile(cfg: Config, sophos, inventory: Callable[[], set[str] | None], evi
     cutoff = datetime.now(timezone.utc) - timedelta(hours=cfg.reconcile_min_offline_hours)
     results, seen, deletes = [], set(), 0
     for s in servers:
-        iid = instance_id_from_hostname(s.hostname, cfg)
+        iid = (s.cloud_instance_id or "").lower() if by_cloud_id else instance_id_from_hostname(s.hostname, cfg)
         if not iid or iid in live or iid in seen:
             continue
         seen.add(iid)
-        if s.last_seen_at is None or s.last_seen_at > cutoff:
-            log.info("reconcile: %s (%s) seen recently or never, skipping", iid, s.id)
-            continue
         if deletes >= cfg.max_deletes_per_run:
             log.warning("delete limit reached (%d); remaining orphans wait for the next run", cfg.max_deletes_per_run)
             break
         try:
+            # lastSeenAt is not used: Central can refresh it on records whose instance is already gone.
+            ended = termination_time(iid)
+            if ended is not None and ended > cutoff:
+                log.info("reconcile: %s (%s) terminated at %s, waiting until it is %d h old",
+                         iid, s.id, ended.isoformat(), cfg.reconcile_min_offline_hours)
+                continue
             req = TerminationRequest(iid, "", "reconcile")
-            # find_servers again so a homonym outside the allowed groups still makes the match ambiguous.
-            result = act(req, expected_hostname(req, cfg, None), evidence(iid), cfg, sophos)
+            # Search all groups again (by name, or the one full listing by cloud id) so a record of the same
+            # instance outside the allowed groups still stops the deletion.
+            candidates = [e for e in everything if (e.cloud_instance_id or "").lower() == iid] if by_cloud_id else None
+            result = act(req, expected_hostname(req, cfg, None), ended is not None, cfg, sophos, candidates)
         except Exception as e:
             log.exception("reconcile failed for %s", iid)
             result = error_result(iid, "reconcile", e, cfg, s.id)

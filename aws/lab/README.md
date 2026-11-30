@@ -18,7 +18,7 @@ All commands take `-AwsProfile <profile> -Region <region>`; add `-Aws <path>` / 
 | 5 | `./lab.ps1 scale -Size 3`, wait until the new instances register | 3 servers in Fusion |
 | 6 | `./lab.ps1 scale -Size 1`, then `./lab.ps1 logs -SinceMinutes 10` | For each removed instance: `lifecycle` and `state_change` lines with `delete`, `exact match`, its `endpoint_id`, `dry_run=True`; scale-in in under 2 min |
 | 7 | `./lab.ps1 terminate-one`, then `logs` | A `state_change` line (EC2 termination, no hook) with `delete` |
-| 8 | `./lab.ps1 reconcile`, then `logs` | 0 deletions; the orphans from steps 6–7 are skipped as "seen recently" (less than 2 h offline) |
+| 8 | `./lab.ps1 reconcile`, then `logs` | 0 deletions; the orphans from steps 6–7 wait because they were terminated less than 2 h ago |
 | 9 | `./lab.ps1 up -DryRun false`, then terminate the remaining instance through the ASG and `logs` | `lifecycle` line `exact match; deleted`, `dry_run=False`, then `state_change` `skip not found`; the server moves to *Restore deleted devices* in Fusion |
 | 10 | `./lab.ps1 down` | ASG, launch template, instance role, parameter and stack removed |
 

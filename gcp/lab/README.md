@@ -24,7 +24,7 @@ Pub/Sub Admin (`roles/pubsub.admin`) and Cloud Run Admin (`roles/run.admin`).
 | 6 | `./lab.ps1 scale -Project <p> -Size 1`, then `./lab.ps1 logs -Project <p> -Since 15m` | 2 lines `action=delete`, `reason=exact match`, `dry_run=True`, with the deleted VMs' ids and their `endpoint_id` |
 | 7 | `./lab.ps1 recreate -Project <p>`, then `logs` | 1 `delete` line for the **old** id; the new VM registers with a new `gce-<id>` |
 | 8 | `./lab.ps1 delete-one -Project <p>`, then `logs` | 1 `delete` line for that id |
-| 9 | `./lab.ps1 reconcile -Project <p>`, then `logs -Since 10m` | No `delete` lines for running VMs. Servers left by steps 6–8 (dry run) show as `delete` once offline for more than 2 h |
+| 9 | `./lab.ps1 reconcile -Project <p>`, then `logs -Since 10m` | No `delete` lines for running VMs. Servers left by steps 6–8 (dry run) show as `delete` once their deletion is more than 2 h old |
 | 10 | `./lab.ps1 down -Project <p>` | Everything removed; delete the `sdr-lab` servers in Fusion by hand |
 
 Use `./lab.ps1 instances -Project <p>` at any time to see the VMs and their expected Sophos hostnames.

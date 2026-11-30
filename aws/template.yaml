@@ -20,7 +20,7 @@ Parameters:
   MatchStrategy:
     Type: String
     Default: hostname
-    AllowedValues: [hostname, tag, dynamodb]
+    AllowedValues: [hostname, cloud_id, tag, dynamodb]
   HostnameTemplate:
     Type: String
     Default: "{instance_id}"

@@ -4,7 +4,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass
 
-STRATEGIES = ("hostname", "tag", "dynamodb")
+STRATEGIES = ("hostname", "tag", "dynamodb", "cloud_id")
 
 
 class ConfigError(ValueError):

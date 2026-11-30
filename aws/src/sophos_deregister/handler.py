@@ -36,7 +36,7 @@ def _handle_event(req: TerminationRequest, cfg: Config, session, sophos) -> dict
             if req.lifecycle:
                 aws.complete_lifecycle(req.lifecycle, req.instance_id, asg)
         tag_value = None
-        if cfg.match_strategy != "hostname":
+        if cfg.match_strategy in ("tag", "dynamodb"):
             ddb = session.client("dynamodb") if cfg.match_strategy == "dynamodb" else None
             tag_value = aws.lookup_hostname(req.instance_id, cfg, ec2, ddb)
         result = core.act(req, expected_hostname(req, cfg, tag_value), terminated, cfg, sophos)
@@ -50,13 +50,16 @@ def _reconcile(cfg: Config, session, sophos) -> list[dict]:
     ec2 = {r: session.client("ec2", region_name=r) for r in cfg.reconcile_regions}
     trail = {r: session.client("cloudtrail", region_name=r) for r in cfg.reconcile_regions}
 
-    def evidence(iid: str) -> bool:
-        # The region is unknown from the hostname. Evidence is positive (terminated state or a CloudTrail
-        # termination record, never bare NotFound) and instance ids are unique, so one region suffices.
-        return any(aws.is_terminated(TerminationRequest(iid, r, "reconcile"), ec2[r], None, trail[r])
-                   for r in cfg.reconcile_regions)
+    def termination_time(iid: str):
+        # The region is unknown from a Sophos record. Evidence is positive (terminated state or a CloudTrail
+        # record, never bare NotFound) and instance ids are unique, so the first region with evidence answers.
+        for r in cfg.reconcile_regions:
+            ended = aws.termination_time(iid, ec2[r], trail[r])
+            if ended is not None:
+                return ended
+        return None
 
-    return core.reconcile(cfg, sophos, lambda: aws.live_instance_ids(cfg.reconcile_regions, session), evidence)
+    return core.reconcile(cfg, sophos, lambda: aws.live_instance_ids(cfg.reconcile_regions, session), termination_time)
 
 
 def lambda_handler(event: dict, context) -> dict:

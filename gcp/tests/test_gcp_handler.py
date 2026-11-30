@@ -8,15 +8,15 @@ from sophos_deregister.config import load_config
 from sophos_deregister.gcp import GcpClient
 
 from test_gcp import IID, audit_entry, pubsub
-from fakes import FakeSophos, server
+from fakes import NOW, OLD, FakeSophos, server
 
 SCHEDULED = pubsub({"detail-type": "Scheduled Event"})
 HOST = f"gce-{IID}"
 
 
 class FakeGcp:
-    def __init__(self, terminated=True, live=frozenset(), evidence=True):
-        self.terminated, self.live, self.evidence = terminated, live, evidence
+    def __init__(self, terminated=True, live=frozenset(), ended=OLD):
+        self.terminated, self.live, self.ended = terminated, live, ended
         self.calls = []
 
     def is_terminated(self, d):
@@ -27,9 +27,9 @@ class FakeGcp:
         self.calls.append(("live", projects))
         return None if self.live is None else set(self.live)
 
-    def deleted_in_audit_log(self, iid, projects):
+    def deletion_time(self, iid, projects):
         self.calls.append(("audit", iid, projects))
-        return self.evidence
+        return self.ended
 
     def get_secret(self, name):
         return {"client_id": "c", "client_secret": "s"}
@@ -98,7 +98,7 @@ def test_reconcile_uses_projects_and_audit_log(env, monkeypatch):
 
 def test_reconcile_without_audit_evidence_skips(env, monkeypatch):
     monkeypatch.setenv("DRY_RUN", "false")
-    _, sophos = use(monkeypatch, FakeGcp(evidence=False), FakeSophos([gserver("e1")]))
+    _, sophos = use(monkeypatch, FakeGcp(ended=None), FakeSophos([gserver("e1")]))
     out = gcp_handler.gcp_entry(SCHEDULED)
     assert sophos.deleted == [] and out["results"][0]["reason"] == "no termination evidence"
 
@@ -141,3 +141,9 @@ def test_gcp_entry_does_not_need_boto3():
     code = "import sys; sys.modules['boto3'] = None; sys.modules['botocore'] = None; import main"
     src = Path(__file__).parent.parent / "src"
     subprocess.run([sys.executable, "-c", code], cwd=src, check=True)
+
+
+def test_reconcile_waits_after_recent_deletion(env, monkeypatch):
+    monkeypatch.setenv("DRY_RUN", "false")
+    _, sophos = use(monkeypatch, FakeGcp(ended=NOW), FakeSophos([gserver("e1")]))
+    assert gcp_handler.gcp_entry(SCHEDULED)["results"] == [] and sophos.deleted == []

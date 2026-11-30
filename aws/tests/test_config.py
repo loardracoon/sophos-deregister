@@ -70,3 +70,7 @@ def test_dry_run_disabled_only_explicitly(raw):
 @pytest.mark.parametrize("raw", ["true", "no", "off", "", "flase"])
 def test_dry_run_other_values_fail_safe(raw):
     assert load_config({**BASE, "DRY_RUN": raw}).dry_run is True
+
+
+def test_cloud_id_strategy_accepted():
+    assert load_config({**BASE, "MATCH_STRATEGY": "cloud_id"}).match_strategy == "cloud_id"

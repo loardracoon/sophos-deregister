@@ -36,6 +36,15 @@ class FakeSophos:
     def list_servers(self, prefixes):
         return [s for s in self.servers if s.group_name.lower().startswith(tuple(p.lower() for p in prefixes))]
 
+    def list_all_servers(self):
+        return list(self.servers)
+
+    def find_by_cloud_instance(self, instance_id):
+        if self.fail:
+            raise self.fail
+        self.found.append(instance_id)
+        return [s for s in self.servers if (s.cloud_instance_id or "").lower() == instance_id.lower()]
+
     def delete(self, endpoint_id):
         self.deleted.append(endpoint_id)
         return "deleted"
@@ -56,6 +65,7 @@ def env(monkeypatch):
     monkeypatch.setattr(aws, "complete_lifecycle", lambda ref, iid, asg: completed.append((ref.hook_name, iid, asg)))
     monkeypatch.setattr(aws, "is_terminated", lambda req, *a: True)
     monkeypatch.setattr(aws, "live_instance_ids", lambda regions, session: set())
+    monkeypatch.setattr(aws, "termination_time", lambda iid, ec2, trail: OLD)
     return completed
 
 
@@ -157,15 +167,17 @@ def test_reconcile_aborts_when_inventory_unknown(env, monkeypatch):
     assert sophos.deleted == []
 
 
-def test_reconcile_skips_recently_seen(env, monkeypatch):
+def test_reconcile_waits_after_termination_not_last_seen(env, monkeypatch):
+    # Central can refresh lastSeenAt on records whose instance is gone: the wait counts from the recorded termination.
     monkeypatch.setenv("DRY_RUN", "false")
+    ended = {"i-00000000000000001": OLD, "i-00000000000000002": NOW - timedelta(minutes=30)}
+    monkeypatch.setattr(aws, "termination_time", lambda iid, ec2, trail: ended[iid])
     sophos = use(monkeypatch, FakeSophos([
-        server("recent", "i-00000000000000001", seen=NOW - timedelta(minutes=30)),
-        server("unknown", "i-00000000000000002", seen=None),
-        server("old", "i-00000000000000003"),
+        server("seen-recently", "i-00000000000000001", seen=NOW - timedelta(minutes=5)),
+        server("just-ended", "i-00000000000000002"),
     ]))
     handler.lambda_handler(SCHEDULED, None)
-    assert sophos.deleted == ["old"]
+    assert sophos.deleted == ["seen-recently"]
 
 
 def test_reconcile_positive_evidence_in_one_region_suffices(env, monkeypatch):
@@ -174,21 +186,21 @@ def test_reconcile_positive_evidence_in_one_region_suffices(env, monkeypatch):
     monkeypatch.setenv("RECONCILE_REGIONS", "us-east-1,sa-east-1")
     calls = []
 
-    def evidence(req, ec2, asg, trail):
-        calls.append((req.region, ec2, trail))
-        return req.region == "sa-east-1"
+    def ended(iid, ec2, trail):
+        calls.append((ec2, trail))
+        return OLD if ec2 == ("ec2", "sa-east-1") else None
 
-    monkeypatch.setattr(aws, "is_terminated", evidence)
+    monkeypatch.setattr(aws, "termination_time", ended)
     sophos = use(monkeypatch, FakeSophos(orphans(1)))
     handler.lambda_handler(SCHEDULED, None)
     assert sophos.deleted == ["e0"]
-    assert ("us-east-1", ("ec2", "us-east-1"), ("cloudtrail", "us-east-1")) in calls
+    assert (("ec2", "us-east-1"), ("cloudtrail", "us-east-1")) in calls
 
 
 def test_reconcile_without_evidence_in_any_region_skips(env, monkeypatch):
     monkeypatch.setenv("DRY_RUN", "false")
     monkeypatch.setenv("RECONCILE_REGIONS", "us-east-1,sa-east-1")
-    monkeypatch.setattr(aws, "is_terminated", lambda req, *a: False)
+    monkeypatch.setattr(aws, "termination_time", lambda iid, ec2, trail: None)
     sophos = use(monkeypatch, FakeSophos(orphans(1)))
     out = handler.lambda_handler(SCHEDULED, None)
     assert sophos.deleted == [] and out["results"][0]["reason"] == "no termination evidence"
@@ -251,3 +263,30 @@ def test_reconcile_counts_duplicates_toward_limit(env, monkeypatch):
     sophos = use(monkeypatch, FakeSophos([same_instance("a1", a), same_instance("a2", a), same_instance("b1", b)]))
     handler.lambda_handler(SCHEDULED, None)
     assert sophos.deleted == ["a1", "a2"]
+
+
+def cloud(id_, iid, hostname="APP-A101", group="AWS\\ASG-web"):
+    return SophosEndpoint(id_, hostname, group, OLD, iid)
+
+
+def test_cloud_id_strategy_matches_fixed_names(env, monkeypatch):
+    # Fixed names (APP-A101) are reused by every new instance; the agent's cloud.instanceId tells records apart.
+    monkeypatch.setenv("DRY_RUN", "false")
+    monkeypatch.setenv("MATCH_STRATEGY", "cloud_id")
+    sophos = use(monkeypatch, FakeSophos([cloud("old", IID), cloud("live", "i-0fffffffffffffff0"),
+                                          cloud("other", "i-0eeeeeeeeeeeeeee0", "APP-A102")]))
+    (result,) = handler.lambda_handler(STATE_EVENT, None)["results"]
+    assert sophos.deleted == ["old"] and result["reason"] == "exact match; deleted"
+    assert sophos.found == [IID]
+
+
+def test_cloud_id_strategy_reconcile_uses_one_listing(env, monkeypatch):
+    monkeypatch.setenv("DRY_RUN", "false")
+    monkeypatch.setenv("MATCH_STRATEGY", "cloud_id")
+    live = "i-0fffffffffffffff0"
+    monkeypatch.setattr(aws, "live_instance_ids", lambda regions, session: {live})
+    sophos = use(monkeypatch, FakeSophos([cloud("dead", IID), cloud("live", live), cloud("no-id", None),
+                                          cloud("elsewhere", "i-0ddddddddddddddd0", group="Other")]))
+    out = handler.lambda_handler(SCHEDULED, None)
+    assert sophos.deleted == ["dead"] and sophos.found == []
+    assert [r["instance_id"] for r in out["results"]] == [IID]

@@ -187,10 +187,18 @@ class SophosClient:
     def find_servers(self, hostname: str) -> list[SophosEndpoint]:
         return list(self._list({"type": "server", "hostnameContains": hostname, "view": "full"}))
 
+    def list_all_servers(self) -> list[SophosEndpoint]:
+        return list(self._list({"type": "server", "view": "full"}))
+
     def list_servers(self, group_prefixes: tuple[str, ...]) -> list[SophosEndpoint]:
         prefixes = tuple(p.casefold() for p in group_prefixes)
-        return [e for e in self._list({"type": "server", "view": "full"})
-                if e.group_name and e.group_name.casefold().startswith(prefixes)]
+        return [e for e in self.list_all_servers() if e.group_name and e.group_name.casefold().startswith(prefixes)]
+
+    def find_by_cloud_instance(self, instance_id: str) -> list[SophosEndpoint]:
+        # shortcut: no documented API filter on cloud.instanceId, so this lists every server (paged at maxSize);
+        # cache the listing per invocation or filter by groupIds if event volume on a large tenant hits the rate limit.
+        iid = instance_id.casefold()
+        return [e for e in self.list_all_servers() if (e.cloud_instance_id or "").casefold() == iid]
 
     def delete(self, endpoint_id: str) -> Literal["deleted", "not_found"]:
         status, _ = self._api("DELETE", f"/endpoint/v1/endpoints/{quote(endpoint_id, safe='')}")

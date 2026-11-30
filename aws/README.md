@@ -51,9 +51,12 @@ cd /tmp && curl -sSLo SophosSetup.sh "$URL" && chmod +x SophosSetup.sh
                  --override-hostname="$IID"
 ```
 
-**Windows:** the NetBIOS name is limited to 15 characters, so an instance ID (19 characters) cannot be the hostname.
-Use `MatchStrategy=tag` (an EC2 tag holding the registered hostname) or `MatchStrategy=dynamodb` (a table item
-`{"instance_id": S, "hostname": S}` written at launch) instead.
+**Fixed or reused hostnames, and Windows:** use `MatchStrategy=cloud_id`. The agent reports the EC2 instance ID
+(`cloud.instanceId`) on every record, so any hostname works, including names an ASG reuses (APP-A101, APP-A102, ...)
+and Windows names limited to 15 characters, and `--override-hostname` is not needed. Reusing a name does not reuse the Sophos record: every new instance
+registers a new one, and `cloud_id` picks exactly the terminated instance's record among them. It lists all servers on each event,
+which costs a few API calls on large tenants. `MatchStrategy=tag` (an EC2 tag holding the registered hostname) and
+`MatchStrategy=dynamodb` (a table item `{"instance_id": S, "hostname": S}` written at launch) remain available.
 
 ## Deploy
 
@@ -98,7 +101,7 @@ Shared variables are in the [main README](../README.md#shared-settings). AWS-spe
 | Stack parameter | Environment variable | Default | Purpose |
 |---|---|---|---|
 | (created by the stack) | `SOPHOS_SECRET_ARN` | — | Secret with `{"client_id": ..., "client_secret": ...}` |
-| `MatchStrategy` | `MATCH_STRATEGY` | `hostname` | `hostname` \| `tag` \| `dynamodb` |
+| `MatchStrategy` | `MATCH_STRATEGY` | `hostname` | `hostname` \| `cloud_id` \| `tag` \| `dynamodb` |
 | `HostnameTagKey` | `HOSTNAME_TAG_KEY` | — | EC2 tag with the registered hostname (`tag` strategy) |
 | (created when `dynamodb`) | `MAPPING_TABLE` | — | Item `{"instance_id": S, "hostname": S}` |
 | `ReconcileRegions` | `RECONCILE_REGIONS` | stack region | CSV of regions to inventory |
@@ -107,7 +110,8 @@ Shared variables are in the [main README](../README.md#shared-settings). AWS-spe
 
 Stack parameters `AllowedGroupPrefixes`, `DryRun`, `HostnameTemplate`, `MaxDeletesPerRun`,
 `ReconcileMinOfflineHours`, `SophosTenantId`, `SophosApiHost` and `LogLevel` set the shared variables.
-Reconciliation derives the instance ID from the hostname, so it only runs with `MatchStrategy=hostname`.
+Reconciliation needs the instance ID from each Sophos record, so it runs with `MatchStrategy=hostname` (from the name)
+or `cloud_id` (from `cloud.instanceId`), not with `tag` or `dynamodb`.
 
 ## Operations
 

@@ -28,6 +28,15 @@ class FakeSophos:
     def list_servers(self, prefixes):
         return [s for s in self.servers if s.group_name.lower().startswith(tuple(p.lower() for p in prefixes))]
 
+    def list_all_servers(self):
+        return list(self.servers)
+
+    def find_by_cloud_instance(self, instance_id):
+        if self.fail:
+            raise self.fail
+        self.found.append(instance_id)
+        return [s for s in self.servers if (s.cloud_instance_id or "").lower() == instance_id.lower()]
+
     def delete(self, endpoint_id):
         self.deleted.append(endpoint_id)
         return "deleted"

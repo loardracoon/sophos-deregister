@@ -12,6 +12,7 @@ import time
 import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Literal
 from urllib.parse import quote, urlencode
 
@@ -111,26 +112,28 @@ class GcpClient:
         log.warning("instance lookup for %s returned %s", d.instance_id, status)
         return False
 
-    def deleted_in_audit_log(self, instance_id: str, projects: tuple[str, ...]) -> bool:
-        """Positive evidence for reconcile: a completed delete in the Admin Activity audit log (400-day retention)."""
+    def deletion_time(self, instance_id: str, projects: tuple[str, ...]) -> datetime | None:
+        """Reconcile evidence: time of the completed delete in the Admin Activity audit log (400-day retention)."""
         if not instance_id.isdigit() or not projects:
-            return False
+            return None
         methods = " OR ".join(f'"{m}"' for m in DELETE_METHODS)
         query = {
             "resourceNames": [f"projects/{p}" for p in projects],
             "filter": (f'resource.type="gce_instance" AND resource.labels.instance_id="{instance_id}" '
                        f"AND protoPayload.methodName=({methods}) AND operation.last=true"),
+            "orderBy": "timestamp desc",
             "pageSize": 1,
         }
         try:
             status, body = self._call("POST", LOGGING, query)
         except GcpApiError as e:
             log.warning("audit log lookup failed for %s: %s", instance_id, e)
-            return False
+            return None
         if status != 200:
             log.warning("audit log lookup for %s returned %s", instance_id, status)
-            return False
-        return bool(body.get("entries"))
+            return None
+        entries = body.get("entries") or []
+        return datetime.fromisoformat(entries[0]["timestamp"].replace("Z", "+00:00")) if entries else None
 
     def live_instance_ids(self, projects: tuple[str, ...]) -> set[str] | None:
         """Every VM id in the projects (stopped ones included); None if any page fails."""

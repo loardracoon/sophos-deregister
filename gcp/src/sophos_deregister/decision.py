@@ -40,8 +40,12 @@ def decide(req: TerminationRequest, candidates: list[SophosEndpoint], expected: 
     # hostnameContains is a substring search: keep exact (case-insensitive) matches only, and never a record
     # whose agent reports another EC2 instance (a reused static hostname, e.g. a Windows replacement).
     iid = req.instance_id.casefold()
-    matches = [c for c in candidates if c.hostname.casefold() == expected.casefold()
-               and (c.cloud_instance_id is None or c.cloud_instance_id.casefold() == iid)]
+    if cfg.match_strategy == "cloud_id":
+        # Any hostname (fixed names like APP-A101 are reused): the agent-reported instance id is the key.
+        matches = [c for c in candidates if (c.cloud_instance_id or "").casefold() == iid]
+    else:
+        matches = [c for c in candidates if c.hostname.casefold() == expected.casefold()
+                   and (c.cloud_instance_id is None or c.cloud_instance_id.casefold() == iid)]
     if not matches:
         return Decision("skip", "not found", None)
     if len(matches) > 1 and not all(c.cloud_instance_id for c in matches):

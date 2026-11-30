@@ -37,7 +37,7 @@ never happen is deleting the record of a VM that is still alive.
          │ 1. termination evidence    │            │ 1. list servers in allowed     │
          │ 2. expected hostname       │            │    Sophos groups               │
          │ 3. find server in Sophos   │            │ 2. list live VMs (inventory)   │
-         │ 4. safety rules → decision │            │ 3. orphans: not live, offline  │
+         │ 4. safety rules → decision │            │ 3. orphans: not live, ended    │
          │ 5. DELETE (unless dry run) │            │    > N hours, with recorded    │
          └────────────────────────────┘            │    termination → same steps    │
                                                    └────────────────────────────────┘
@@ -60,8 +60,9 @@ Every decision is logged as one JSON line, for audit:
 
 A server is deleted only when **all** of these hold. Otherwise the function logs the decision and does nothing.
 
-1. **Termination evidence from the cloud**, never inferred from Sophos. A stale "last seen" is not proof, and neither is
-   "not found" during reconciliation, because the VM may live in another region, account or project.
+1. **Termination evidence from the cloud**, never inferred from Sophos. "Not found" is not proof during reconciliation
+   (the VM may live in another region, account or project), and neither is `lastSeenAt`: Central can refresh it, and
+   keep `health=good`, on records whose instance is already terminated.
 2. **Exact hostname match**, case-insensitive. The Sophos `hostnameContains` filter is a substring search, so
    `i-0abc` never matches `i-0abcd`.
 3. **No guessing between duplicates.** Several servers with the same hostname are deleted together only when the
@@ -71,8 +72,8 @@ A server is deleted only when **all** of these hold. Otherwise the function logs
 4. **Allowed group.** The server's group path (e.g. `AWS\ASG-web-prod`) must start with one of
    `ALLOWED_GROUP_PREFIXES`. Servers outside your autoscaling groups are never touched.
 5. **Dry run by default.** Real deletions need `DRY_RUN=false`, set explicitly after a lab run.
-6. **Reconciliation limits.** The whole inventory must load (any error → no deletions), the server must be offline
-   longer than `RECONCILE_MIN_OFFLINE_HOURS`, and at most `MAX_DELETES_PER_RUN` deletions happen per day. No automatic
+6. **Reconciliation limits.** The whole inventory must load (any error → no deletions), the recorded termination must be
+   older than `RECONCILE_MIN_OFFLINE_HOURS`, and at most `MAX_DELETES_PER_RUN` records are deleted per day. No automatic
    retries, so a failed run never deletes a second batch.
 
 A 404 on delete counts as success. The function never blocks a scale-in.
@@ -103,7 +104,7 @@ Both clouds read these environment variables (each folder adds its own):
 | `HOSTNAME_TEMPLATE` | AWS `{instance_id}`, GCP `gce-{instance_id}` | Registered hostname format |
 | `DRY_RUN` | `true` | Only `false`/`False`/`0` enable deletions |
 | `MAX_DELETES_PER_RUN` | `25` | Reconciliation blast radius |
-| `RECONCILE_MIN_OFFLINE_HOURS` | `2` | Reconciliation ignores servers seen more recently |
+| `RECONCILE_MIN_OFFLINE_HOURS` | `2` | Reconciliation waits this long after the recorded termination (not `lastSeenAt`) |
 | `SOPHOS_TENANT_ID` / `SOPHOS_API_HOST` | from `whoami` | Needed for partner/organization credentials |
 | `LOG_LEVEL` | `INFO` | |
 

@@ -126,3 +126,14 @@ def test_duplicate_outside_allowed_group_aborts():
 
 def test_pattern_rejects_non_ec2_ids():
     assert instance_id_from_hostname("1234567890123456789", cfg()) is None
+
+
+def test_cloud_id_strategy_ignores_hostname():
+    c = cfg(MATCH_STRATEGY="cloud_id")
+    records = [cloud_server("a", "i-0abc", hostname="APP-A101"), cloud_server("b", "i-0fff", hostname="APP-A101")]
+    assert decide(REQ, records, "", c, terminated=True) == Decision("delete", "exact match", "a")
+
+
+def test_cloud_id_strategy_never_matches_records_without_cloud_id():
+    d = decide(REQ, [server("a", hostname="i-0abc")], "", cfg(MATCH_STRATEGY="cloud_id"), terminated=True)
+    assert d == Decision("skip", "not found", None)
