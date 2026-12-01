@@ -10,3 +10,7 @@ gcp/lab/.lab.tfvars.json
 aws/lab/.lab-lt.json
 aws/lab/.reconcile-out.json
 aws/.aws-sam/
+azure/terraform/.build/
+azure/terraform/.terraform/
+azure/lab/.lab-key*
+azure/lab/.lab-userdata.sh

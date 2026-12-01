@@ -14,6 +14,7 @@ immediately. It replaces the cloud sync that ended with Cloud Optix's end of lif
 |---|---|---|---|
 | AWS (EC2, Auto Scaling groups) | [`aws/`](aws/README.md) | Lambda, Python 3.12 | AWS SAM |
 | Google Cloud (Compute Engine, managed instance groups) | [`gcp/`](gcp/README.md) | Cloud Functions gen2, Python 3.12 | Terraform |
+| Azure (VM Scale Sets in Flexible orchestration, VMs) | [`azure/`](azure/README.md) | Azure Functions, Python 3.12 | Terraform |
 
 Each folder is **self-contained**: its own code, tests, template and README. Deploy only the one you need.
 
@@ -52,7 +53,8 @@ be restored for 30 days. The one thing that must never happen is deleting the re
 
 1. **Registration.** Each VM installs the Sophos agent at boot into a dedicated server group (`--group`). The function
    then needs a way to tie a Sophos record to a VM:
-   - **hostname** (both clouds): the VM registers under a name built from its instance ID (`--override-hostname`);
+   - **hostname** (all clouds): the VM registers under a name built from its instance ID or, on Azure, its VM name
+     (`--override-hostname`);
    - **`cloud_id`** (AWS): the agent reports the EC2 instance ID itself (`cloud.instanceId`), so any hostname works,
      including fixed names that the group reuses;
    - **tag / table** (AWS): the registered hostname is stored at launch in an EC2 tag or a DynamoDB item.
@@ -71,7 +73,7 @@ Every decision is logged as one JSON line, for audit:
 A server is deleted only when **all** of these hold. Otherwise the function logs the decision and does nothing.
 
 1. **Termination evidence from the cloud**, never inferred from Sophos. "Not found" is not proof during reconciliation
-   (the VM may live in another region, account or project), and neither is `lastSeenAt` (see [Known issues](#known-issues)).
+   (the VM may live in another region, account, project or subscription), and neither is `lastSeenAt` (see [Known issues](#known-issues)).
 2. **Exact match.** With the hostname strategy, the name must match exactly, case-insensitive: the Sophos
    `hostnameContains` filter is a substring search, so `i-0abc` never matches `i-0abcd`. With `cloud_id`, the record's
    `cloud.instanceId` must equal the terminated instance. A record whose agent reports another instance is never matched.
@@ -106,12 +108,12 @@ Sophos API calls used: `POST https://id.sophos.com/api/v2/oauth2/token`, `GET /w
 
 ## Shared settings
 
-Both clouds read these environment variables (each folder adds its own):
+All clouds read these environment variables (each folder adds its own):
 
 | Variable | Default | Purpose |
 |---|---|---|
 | `ALLOWED_GROUP_PREFIXES` | — (required) | CSV of Sophos group path prefixes the function may delete from |
-| `HOSTNAME_TEMPLATE` | AWS `{instance_id}`, GCP `gce-{instance_id}` | Registered hostname format (hostname strategy) |
+| `HOSTNAME_TEMPLATE` | AWS `{instance_id}`, GCP `gce-{instance_id}`, Azure `az-{instance_id}` | Registered hostname format (hostname strategy) |
 | `DRY_RUN` | `true` | Only `false`/`False`/`0` enable deletions |
 | `MAX_DELETES_PER_RUN` | `25` | Reconciliation blast radius |
 | `RECONCILE_MIN_OFFLINE_HOURS` | `2` | Reconciliation waits this long after the recorded termination (not `lastSeenAt`) |
@@ -124,6 +126,7 @@ Both clouds read these environment variables (each folder adds its own):
 |---|---|
 | AWS | Unit tests. Deployed in a lab account with Amazon Linux 2023 instances: lifecycle-hook, state-change and reconcile paths, dry run and real deletion, hostname and `cloud_id` strategies, fixed reused names, idempotent second events. Windows instances and the CloudTrail fallback (terminations older than EC2's retention) were not exercised. |
 | Google Cloud | Unit tests and `terraform validate` only. **Not yet deployed end to end.** |
+| Azure | Unit tests. Deployed in a lab subscription (Flex Consumption) with an Ubuntu 22.04 Flexible scale set: scale-out and scale-in, direct VM delete, reconcile (Activity Log evidence and the 2 h wait), dry run and real deletion. Duplicate records, reconciliation deletes, watched subscriptions other than the function's own, and Windows were not exercised. |
 
 ## Known issues
 
@@ -152,9 +155,10 @@ change without notice.
 - **The agent must be installed at boot.** Images with the agent already registered (gold images that keep the agent
   identity, or a baked `--override-hostname`) produce clones that this function cannot tell apart. It aborts instead of
   deleting.
-- **Reconciliation needs an instance ID it can read from the Sophos record:** the hostname strategy (both clouds) or
+- **Reconciliation needs an instance ID it can read from the Sophos record:** the hostname strategy (all clouds) or
   `cloud_id` (AWS). With the AWS tag or DynamoDB strategies, reconciliation is skipped.
-- **Evidence has a retention window:** CloudTrail keeps 90 days (AWS) and the Admin Activity audit log 400 days (GCP).
+- **Evidence has a retention window:** CloudTrail keeps 90 days (AWS), the Admin Activity audit log 400 days (GCP)
+  and the Activity Log 90 days (Azure).
   Older terminations are left to the native inactive-device rule.
 - **No automatic retries.** A failed event raises an alert (and lands in a DLQ on AWS); the next daily reconciliation
   picks it up.
@@ -163,8 +167,8 @@ change without notice.
   which are retried at most 3 times.
 - **Windows is not validated.** Neither the Windows installer flags (they vary between versions) nor the Windows agent
   reporting `cloud.instanceId` have been tested.
-- Cloud-specific limits are in [aws/README.md](aws/README.md#known-issues-and-limitations) and
-  [gcp/README.md](gcp/README.md#known-issues-and-limitations).
+- Cloud-specific limits are in [aws/README.md](aws/README.md#known-issues-and-limitations),
+  [gcp/README.md](gcp/README.md#known-issues-and-limitations) and [azure/README.md](azure/README.md#known-issues-and-limitations).
 
 ## Risks
 
@@ -172,7 +176,7 @@ change without notice.
   installed). A deleted record can be restored for 30 days. The safety rules make this unlikely, so the remaining risk
   comes mostly from **configuration**:
   - an `ALLOWED_GROUP_PREFIXES` that is too broad: `AWS` also matches `AWSLegacy\…`, so end prefixes with `\`;
-  - several accounts, regions or projects sharing one tenant and one group prefix;
+  - several accounts, regions, projects or subscriptions sharing one tenant and one group prefix;
   - a hostname template that also matches non-autoscaled servers.
 - **The API credential can delete any device in the tenant.** The group allow-list is enforced by this code, not by
   Sophos. Use the least-privileged role, keep the credential in the secret manager, rotate it, and restrict who can
@@ -189,12 +193,13 @@ change without notice.
 ## Repository layout
 
 ```
-aws/   Lambda + SAM template, tests, lab script     → aws/README.md
-gcp/   Cloud Function + Terraform, tests, lab script → gcp/README.md
+aws/     Lambda + SAM template, tests, lab script     → aws/README.md
+gcp/     Cloud Function + Terraform, tests, lab script → gcp/README.md
+azure/   Azure Functions + Terraform, tests, lab script → azure/README.md
 ```
 
-`sophos.py` (API client) and `core.py` (orchestration) are identical in both folders, and `decision.py` differs by one
-line (the instance ID pattern). If you change one copy, change the other.
+`sophos.py` (API client) and `core.py` (orchestration) are identical in all folders, and `decision.py` differs by one
+line (the instance ID pattern). If you change one copy, change the others.
 
 ## Development
 
@@ -205,10 +210,11 @@ python -m venv .venv
 .venv/bin/pip install pytest boto3        # Windows: .venv\Scripts\pip
 cd aws && ../.venv/bin/python -m pytest -q
 cd ../gcp && ../.venv/bin/python -m pytest -q
+cd ../azure && ../.venv/bin/pip install azure-functions && ../.venv/bin/python -m pytest -q
 ```
 
 ## License
 
 MIT. See [LICENSE](LICENSE). Provided as is, without warranty or support. Sophos, Sophos Central, Sophos Fusion and
-Sophos XDR are trademarks of Sophos Ltd; AWS and Google Cloud are trademarks of their owners. This project is not
+Sophos XDR are trademarks of Sophos Ltd; AWS, Google Cloud and Microsoft Azure are trademarks of their owners. This project is not
 affiliated with them.

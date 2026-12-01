@@ -1,0 +1,2 @@
+# Azure Functions programming model only; the deregistration code uses the standard library.
+azure-functions
