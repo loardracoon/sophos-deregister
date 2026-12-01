@@ -82,6 +82,8 @@ az keyvault secret set --vault-name <key_vault_name output> --name sophos-api-cr
   is published by a `local-exec` running `az functionapp deployment source config-zip`. The Event Grid subscription
   is created after it, because Event Grid checks that the `vm_deleted` function exists.
 - **No build step.** The code uses only the standard library; the Python worker provides `azure.functions`.
+- **`destroy` deletes the whole resource group**, including the Smart Detection alert rule and action group that
+  Application Insights creates outside Terraform. Keep nothing else in `rg-sophos-deregister`.
 
 ## Configuration
 

@@ -10,7 +10,13 @@ terraform {
 }
 
 provider "azurerm" {
-  features {}
+  features {
+    # Application Insights adds Smart Detection resources outside Terraform; without this, destroy fails on the
+    # resource group. The group is created by this module and holds nothing else.
+    resource_group {
+      prevent_deletion_if_contains_resources = false
+    }
+  }
   subscription_id = var.subscription_id
 }
 
