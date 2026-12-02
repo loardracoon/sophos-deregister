@@ -47,11 +47,7 @@ def gcp_entry(cloud_event) -> dict:
     client = _gcp()
     sophos = _sophos(cfg, client)
     if parsed == "reconcile":
-        projects = cfg.reconcile_projects
-        return core.finish("reconcile", core.reconcile(
-            cfg, sophos,
-            lambda: client.live_instance_ids(projects),
-            lambda iid: client.deletion_time(iid, projects)))
+        return core.finish("reconcile", _reconcile(cfg, client, sophos))
 
     results = []
     for d in parsed:
@@ -63,3 +59,10 @@ def gcp_entry(cloud_event) -> dict:
             result = core.error_result(d.instance_id, req.source, e, cfg)
         results.append(core.audit(result))
     return core.finish("event", results)
+
+
+def _reconcile(cfg: Config, client: GcpClient, sophos) -> list[dict]:
+    """Shared by the scheduled function and the command-line script."""
+    projects = cfg.reconcile_projects
+    return core.reconcile(cfg, sophos, lambda: client.live_instance_ids(projects),
+                          lambda iid: client.deletion_time(iid, projects))

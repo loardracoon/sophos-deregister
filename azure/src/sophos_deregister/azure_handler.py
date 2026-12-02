@@ -62,7 +62,11 @@ def handle_reconcile() -> dict:
     cfg = load_config(os.environ)
     logging.getLogger().setLevel(cfg.log_level)
     client = _azure()
-    sophos = _sophos(cfg, client)
+    return core.finish("reconcile", _reconcile(cfg, client, _sophos(cfg, client)))
+
+
+def _reconcile(cfg: Config, client: AzureClient, sophos) -> list[dict]:
+    """Shared by the timer function and the command-line script."""
     subscriptions = cfg.reconcile_subscriptions
     deletions: dict = {}
 
@@ -72,5 +76,4 @@ def handle_reconcile() -> dict:
             deletions["times"] = client.deletion_times(subscriptions) or {}
         return deletions["times"].get(name)
 
-    return core.finish("reconcile", core.reconcile(
-        cfg, sophos, lambda: client.live_vm_names(subscriptions), termination_time))
+    return core.reconcile(cfg, sophos, lambda: client.live_vm_names(subscriptions), termination_time)
