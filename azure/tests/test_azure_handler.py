@@ -79,8 +79,23 @@ def test_vm_name_case_is_normalised(env, monkeypatch):
 
 
 def test_event_without_evidence_skips(env, monkeypatch):
-    _, sophos = use(monkeypatch, FakeAzure(terminated=False), FakeSophos([server("e1", HOST)]))
+    fake, sophos = use(monkeypatch, FakeAzure(terminated=False), FakeSophos([server("e1", HOST)]))
     assert handle()["results"][0]["reason"] == "no termination evidence" and sophos.found == []
+    assert not any(c[0] == "live" for c in fake.calls)  # the inventory is listed only after a 404
+
+
+def test_event_skips_when_same_name_lives_elsewhere(env, monkeypatch):
+    # 404 at this resource group, but a VM with the same name (same Sophos hostname) exists in another one.
+    monkeypatch.setenv("DRY_RUN", "false")
+    fake, sophos = use(monkeypatch, FakeAzure(live={VM}), FakeSophos([server("e1", HOST)]))
+    assert handle()["results"][0]["reason"] == "no termination evidence" and sophos.deleted == []
+    assert ("live", ("sub-a", "sub-b")) in fake.calls
+
+
+def test_event_skips_when_inventory_unknown(env, monkeypatch):
+    monkeypatch.setenv("DRY_RUN", "false")
+    _, sophos = use(monkeypatch, FakeAzure(live=None), FakeSophos([server("e1", HOST)]))
+    assert handle()["results"][0]["reason"] == "no termination evidence" and sophos.deleted == []
 
 
 def test_event_sophos_failure_raises(env, monkeypatch):

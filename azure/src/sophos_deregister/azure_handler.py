@@ -23,6 +23,21 @@ def _sophos(cfg: Config, client: AzureClient) -> SophosClient:
     return SophosClient(cfg, secret_loader=client.get_secret)
 
 
+def _gone_everywhere(client: AzureClient, d, cfg: Config) -> bool:
+    """404 for this VM and no VM of the same name (same Sophos hostname) in any watched subscription.
+
+    VM names are unique only per resource group: without the second check, deleting web01 in one group would remove
+    the Sophos record of a live web01 in another. An unknown inventory counts as "still live".
+    """
+    if not client.is_terminated(d):
+        return False
+    live = client.live_vm_names(cfg.reconcile_subscriptions)
+    if live is None or d.name.lower() in live:
+        log.info("VM name %s still exists in a watched subscription, or the inventory failed: not deleting", d.name)
+        return False
+    return True
+
+
 def handle_event(event_type: str, data: dict) -> dict:
     parsed = parse_event(event_type, data)
     cfg = load_config(os.environ)
@@ -35,7 +50,7 @@ def handle_event(event_type: str, data: dict) -> dict:
     for d in parsed:
         req = TerminationRequest(d.name.lower(), d.resource_group, "state_change")
         try:
-            result = core.act(req, expected_hostname(req, cfg, None), client.is_terminated(d), cfg, sophos)
+            result = core.act(req, expected_hostname(req, cfg, None), _gone_everywhere(client, d, cfg), cfg, sophos)
         except Exception as e:
             log.exception("failed to process %s", d.name)
             result = core.error_result(req.instance_id, req.source, e, cfg)

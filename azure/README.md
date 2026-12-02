@@ -19,7 +19,9 @@ Scale sets have no hook the function could complete. The scale set's *terminate 
 the VM, through Scheduled Events. So the function reacts **after** the VM is deleted.
 
 **Termination evidence on Azure:**
-- **Event path:** Azure Resource Manager (ARM) returns 404 for the VM.
+- **Event path:** Azure Resource Manager (ARM) returns 404 for the VM, and no VM with the same name exists in any
+  watched subscription. VM names are unique only per resource group, so a 404 alone could remove the record of a
+  live VM with the same name elsewhere. If the inventory fails, nothing is deleted.
 - **Reconciliation:** the Activity Log (90-day retention) holds a successful `Microsoft.Compute/virtualMachines/delete`
   for that VM name in a watched subscription.
 
@@ -124,9 +126,12 @@ Shared variables are in the [main README](../README.md#shared-settings); Terrafo
 - **Only scale sets in Flexible orchestration and standalone VMs are covered.** Instances of a *Uniform* scale set are
   not `Microsoft.Compute/virtualMachines` resources. Scaling them in produces no VM delete event, and the inventory does
   not list them.
-- **Reused VM names.** If a VM with the same name exists again when the event is handled, the event path skips it (ARM
-  returns 200). Reconciliation also treats the name as live, so the old record is left to the native inactive-device
-  rule. Without the deleted VM's `vmId`, the function cannot tell the two apart.
+- **Reused VM names.** If a VM with the same name exists in any watched subscription when the event is handled, the
+  event path skips it. Reconciliation also treats the name as live, so the old record is left to the native
+  inactive-device rule. Without the deleted VM's `vmId`, the function cannot tell the two apart. VMs in subscriptions
+  that are not watched are invisible: keep their Sophos groups outside the allowed prefixes.
+- **Each delete event lists the VMs of every watched subscription** (only after the 404), to rule out a live VM with
+  the same name. That costs a few ARM calls per event; on very large estates, consider Azure Resource Graph.
 - **Hostname strategy only.** Duplicate records with the same hostname always abort.
 - **One Event Grid system topic per subscription.** If a subscription already has one, `apply` fails. Adapt the module
   to reuse the existing topic.
